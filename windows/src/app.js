@@ -1,7 +1,7 @@
 // Port of ContentView, ActivityRow, DonutChart and HistoryStrip.
 import { html, render, useState, useEffect, useLayoutEffect, useRef } from './vendor/preact-htm.js';
 import * as W from './model.js';
-import { Friends, displayCode, groupTitle } from './friends.js';
+import { Friends, displayCode, groupTitle, inviteTitle } from './friends.js';
 
 const { Duration, SLOT_COUNT } = W;
 const api = window.timepie;
@@ -57,9 +57,6 @@ const PeopleGlyph = () => html`<svg width="18" height="14" viewBox="0 0 18 14" f
   <circle cx="12.5" cy="4.2" r="2.1" /><path d="M12.5 7.8 Q16.5 7.8 16.5 12" /></svg>`;
 const CalendarGlyph = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
   stroke-width="1.3"><rect x="2" y="3" width="12" height="11" rx="2" /><path d="M2 6.5h12M5 1.5v3M11 1.5v3" /></svg>`;
-const TrophyGlyph = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
-  stroke-width="1.3" stroke-linejoin="round"><path d="M4.5 2h7v4a3.5 3.5 0 0 1-7 0V2Z" />
-  <path d="M4.5 3.5H2.5v1a2.5 2.5 0 0 0 2.2 2.5M11.5 3.5h2v1a2.5 2.5 0 0 1-2.2 2.5M8 9.5V12M5.5 14h5M6 12h4" /></svg>`;
 const GearGlyph = () => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
   stroke-width="1.3" stroke-linejoin="round"><circle cx="8" cy="8" r="2.2" />
   <path d="M6.9 1.5h2.2l.4 1.9 1.3.7 1.8-.7 1.1 1.9-1.4 1.3v1.6l1.4 1.3-1.1 1.9-1.8-.7-1.3.7-.4 1.9H6.9l-.4-1.9-1.3-.7-1.8.7-1.1-1.9 1.4-1.3V7.2L1.3 5.9l1.1-1.9 1.8.7 1.3-.7.4-1.9Z" /></svg>`;
@@ -91,15 +88,13 @@ function App() {
   // Today, kept up to date so a window left open overnight moves on with the date.
   const [today, setToday] = useState(() => W.startOfDay(new Date()));
   const [hoveredID, setHoveredID] = useState(null);
-  // The group's leaderboard in place of your own chart and rows.
+  // Your friends' weeks in place of your own chart and rows.
   const [showingFriends, setShowingFriends] = useState(false);
   // The log of what's been added this week, dropped down from the header.
   const [showingLog, setShowingLog] = useState(false);
   // Your time over any day, month or interval in place of the week.
   const [showingStats, setShowingStats] = useState(false);
   const [stats, setStats] = useState(() => W.Stats.initial());
-  // The board everyone can join, for the week on screen.
-  const [showingGlobal, setShowingGlobal] = useState(false);
   // Preferences, in place of the week like the pages above.
   const [showingSettings, setShowingSettings] = useState(false);
   const [settings, setSettingsState] = useState(() => W.Settings.load());
@@ -151,7 +146,7 @@ function App() {
     return () => clearInterval(t);
   }, []);
 
-  // The leaderboard keeps itself current while it's on screen, often enough to catch a
+  // The friends page keeps itself current while it's on screen, often enough to catch a
   // friend starting a timer.
   useEffect(() => {
     if (!showingFriends) return;
@@ -188,11 +183,10 @@ function App() {
   };
 
   // The pages that take the week's place take turns.
-  const pageSetters = [setShowingStats, setShowingFriends, setShowingGlobal, setShowingSettings];
+  const pageSetters = [setShowingStats, setShowingFriends, setShowingSettings];
   const toggler = (own) => () => pageSetters.forEach((set) => (set === own ? set((v) => !v) : set(false)));
   const toggleStats = toggler(setShowingStats);
   const toggleFriends = toggler(setShowingFriends);
-  const toggleGlobal = toggler(setShowingGlobal);
   const toggleSettings = toggler(setShowingSettings);
 
   // ← and → step through weeks, unless a text field is taking the arrow keys. Escape
@@ -309,6 +303,12 @@ function App() {
     store.logSession(timer.activityID, new Date(timer.startedAt), new Date());
   };
 
+  // The computer going to sleep or shutting down stops the timer, so the time it's off
+  // doesn't count. What ran until then is logged.
+  const stopTimerRef = useRef(stopTimer);
+  stopTimerRef.current = stopTimer;
+  useEffect(() => api.onPowerOff(() => stopTimerRef.current()), []);
+
   const toggleTimer = (activity) => {
     if (runningRef.current?.activityID === activity.id) return stopTimer();
     // One timer at a time: starting a new one logs and closes the old.
@@ -345,8 +345,6 @@ function App() {
       title: 'Everything logged this week', className: 'log-toggle' },
     { label: 'Friends', Glyph: PeopleGlyph, on: showingFriends, toggle: toggleFriends,
       title: showingFriends ? 'Back to your week' : 'Compare this week with friends' },
-    { label: 'Leaderboard', Glyph: TrophyGlyph, on: showingGlobal, toggle: toggleGlobal,
-      title: showingGlobal ? 'Back to your week' : 'This week\u2019s totals for everyone using TimePie' },
     { label: 'Settings', Glyph: GearGlyph, on: showingSettings, toggle: toggleSettings,
       title: showingSettings ? 'Back to your week' : 'Settings' },
   ];
@@ -393,7 +391,6 @@ function App() {
 
       ${showingSettings ? html`<${SettingsView} settings=${settings} onSet=${setSetting} />`
         : showingStats ? html`<${StatsView} selection=${stats} onChange=${setStats} />`
-        : showingGlobal ? html`<${GlobalView} week=${viewedWeek} />`
         : showingFriends ? html`<${FriendsView} week=${viewedWeek} />` : html`
       <div class="chart">
         <${Donut} slices=${slices} size=${250} hoveredID=${hoveredID} onHover=${setHoveredID}
@@ -588,7 +585,7 @@ function StatsCalendar({ selection: s, onChange }) {
   `;
 }
 
-/** The header's pages — stats, log, friends, leaderboard, settings — in one ☰ menu. */
+/** The header's pages — stats, log, friends, settings — in one ☰ menu. */
 function PagesMenu({ pages }) {
   const [open, setOpen] = useState(false);
   const ref = useRef();
@@ -607,7 +604,7 @@ function PagesMenu({ pages }) {
   return html`
     <div class="pages-menu" ref=${ref}>
       <button class="tool log-toggle ${open || pages.some((p) => p.on) ? 'on' : ''}" onClick=${() => setOpen((v) => !v)}
-        title="Stats, log, friends, leaderboard and settings"><${MenuGlyph} /></button>
+        title="Stats, log, friends and settings"><${MenuGlyph} /></button>
       ${open && html`
         <div class="pages-menu-list">
           ${pages.map((p) => html`
@@ -897,6 +894,7 @@ function CenterFigure({ minutes, width, caption }) {
 
 /** Preferences, in place of the week. One card of rows; new settings are new rows. */
 function SettingsView({ settings, onSet }) {
+  const friends = useFriends();
   return html`
     <div class="friends">
       <div class="settings-heading">Chart</div>
@@ -910,6 +908,19 @@ function SettingsView({ settings, onSet }) {
             onChange=${(e) => onSet('showDayAverage', e.currentTarget.checked)} />
         </label>
       </div>
+      ${friends.me && html`
+      <div class="settings-heading">Friends</div>
+      <div class="card group-card">
+        <label class="setting">
+          <span>
+            <div>Hide my activity names from friends</div>
+            <div class="caption">Friends on All see your total and the coloured slices, not the names. Each group
+              has its own setting, under code.</div>
+          </span>
+          <input type="checkbox" class="switch" checked=${friends.me.hideNames}
+            onChange=${(e) => friends.setMyHideNames(e.currentTarget.checked)} />
+        </label>
+      </div>`}
     </div>
   `;
 }
@@ -1469,175 +1480,245 @@ function HistoryStrip({ weeks, selected, onSelect }) {
 // MARK: - Friends (port of FriendsView.swift)
 
 /**
- * A group's week as a leaderboard. It follows the week the window is on, so the
- * arrows move it like everything else.
+ * Your friends' week, all of them on All or one group at a time. It follows the week the
+ * window is on, so the arrows move it like everything else.
  */
 function FriendsView({ week }) {
   const friends = useFriends();
-  // Starting or joining one more group, over the one on screen.
-  const [adding, setAdding] = useState(false);
+  // Adding a 'friend', or starting or joining a 'group', over the tab on screen.
+  const [adding, setAdding] = useState(null);
   const group = friends.current;
+  const done = () => setAdding(null);
   // Keyed by group, so each starts fresh: nothing open, and its own drafts.
   return html`
     <div class="friends">
-      ${group && !adding
-        ? html`<${GroupPicker} onAdd=${() => setAdding(true)} />
-          <${Leaderboard} key=${'board-' + group.code} standings=${friends.standings(week)} />
-          <${GroupCard} key=${'card-' + group.code} group=${group} />`
-        : html`<${JoinGroupCard} onDone=${() => setAdding(false)}
-            onCancel=${friends.groups.length ? () => setAdding(false) : null} />`}
+      ${friends.invites.map((i) => html`<${InviteBanner} key=${'invite-' + i.code} invite=${i} />`)}
+      <${FriendTabs} adding=${adding} setAdding=${setAdding} />
+      ${adding === 'friend' ? html`<${AddFriendCard} onDone=${done} />`
+        : adding === 'group' ? html`<${JoinGroupCard} onDone=${done} onCancel=${done} />`
+        : group ? html`
+          <${Leaderboard} key=${'board-' + group.code} standings=${friends.standings(week)}
+            alone="Nobody else is here yet. Invite your friends with +, or send them the group code from the panel below."
+            rename=${(name) => friends.rename(group.code, name)} />`
+        : !friends.me ? html`<${WelcomeCard} setAdding=${setAdding} />`
+        : html`
+          <${Leaderboard} key="board-all" standings=${friends.everyone(week)}
+            alone="No friends here yet. Click + to add one." rename=${(name) => friends.setMyName(name)} />`}
       ${friends.problem && html`<div class="friends-problem">⚠︎ ${friends.problem}</div>`}
     </div>
+    ${group && html`<${GroupPanel} key=${'panel-' + group.code} group=${group} />`}
   `;
 }
 
-// MARK: - The global board
-
-/**
- * The board everyone using TimePie can join: one week's totals, highest first. It follows
- * the week on screen, like the friends page. Joining asks for a name and spells out what
- * leaves the computer.
- */
-function GlobalView({ week }) {
+/** All, then your groups in the order you dragged them into, and the way to add more. */
+function FriendTabs({ adding, setAdding }) {
   const friends = useFriends();
-  const me = friends.global;
-  const weekKey = week.getTime();
+  // The group tab being dragged, and the same in state to lift it. It stays in its slot
+  // and jumps to the next one once the pointer passes that tab's middle.
+  const dragged = useRef(null);
+  const [lifted, setLifted] = useState(null);
+  const groups = friends.groups;
 
-  // Kept current while it's on screen, and fetched afresh for each week.
-  useEffect(() => {
-    if (!me) return;
-    friends.refreshGlobal(week);
-    const t = setInterval(() => friends.refreshGlobal(week), 60000);
-    return () => clearInterval(t);
-  }, [weekKey, !!me]);
+  // A tab that changed places slides from its old one to its new one.
+  const row = useRef();
+  const places = useRef(new Map());
+  const order = groups.map((g) => g.code).join(',');
+  useLayoutEffect(() => {
+    const tabs = [...(row.current?.querySelectorAll('.tab[data-code]') ?? [])];
+    const now = new Map(tabs.map((t) => [t.dataset.code, t.getBoundingClientRect().left]));
+    for (const t of tabs) {
+      const before = places.current.get(t.dataset.code);
+      const shift = before == null ? 0 : before - now.get(t.dataset.code);
+      if (!shift) continue;
+      t.animate([{ translate: `${shift}px 0` }, { translate: '0 0' }], { duration: 180, easing: 'ease-out' });
+    }
+    places.current = now;
+  }, [order]);
+
+  const move = (code, step) => {
+    const i = groups.findIndex((g) => g.code === code);
+    const other = groups[i + step];
+    if (other) friends.move(code, other.code);
+  };
+  const menu = async (code) => {
+    const i = groups.findIndex((g) => g.code === code);
+    const choice = await api.contextMenu([
+      { id: 'left', label: 'Move Left', enabled: i > 0 },
+      { id: 'right', label: 'Move Right', enabled: i < groups.length - 1 },
+    ]);
+    if (choice === 'left') move(code, -1);
+    if (choice === 'right') move(code, 1);
+  };
+  const tab = (title, code) => html`
+    <button key=${code ?? 'all'} data-code=${code ?? undefined}
+      class="tab ${!adding && friends.selectedCode === code ? 'on' : ''} ${lifted != null && lifted === code ? 'lifted' : ''}"
+      title=${code ? 'Drag to change the order' : 'All your friends'}
+      draggable=${code != null}
+      onClick=${() => { setAdding(null); friends.select(code); }}
+      onContextMenu=${(e) => { if (code) { e.preventDefault(); menu(code); } }}
+      onDragStart=${(e) => {
+        dragged.current = code;
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/timepie-group', code);
+        // No picture under the pointer: the tab itself shows where it goes.
+        e.dataTransfer.setDragImage(NO_DRAG_IMAGE, 0, 0);
+        setLifted(code);
+      }}
+      onDragEnd=${() => { dragged.current = null; setLifted(null); }}
+      onDragOver=${(e) => {
+        const d = dragged.current;
+        if (!d) return;
+        // A move, never a copy, so no + badge.
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        // Past the middle of the tab next to the dragged one, it takes that slot. Past
+        // All it can't go: there, a group is first.
+        const i = groups.findIndex((g) => g.code === d);
+        const j = groups.findIndex((g) => g.code === code);
+        if (j < 0 || Math.abs(i - j) !== 1) return;
+        const box = e.currentTarget.getBoundingClientRect();
+        const middle = box.left + box.width / 2;
+        if ((j > i && e.clientX > middle) || (j < i && e.clientX < middle)) friends.move(d, code);
+      }}
+      onDrop=${(e) => e.preventDefault()}>${title}</button>`;
+  const [open, setOpen] = useState(false);
+  const choose = (what) => { setOpen(false); setAdding(what); };
 
   return html`
-    <div class="friends">
-      ${me
-        ? html`<${GlobalBoard} board=${friends.globalBoard(week)} me=${me} />
-          <${GlobalYouCard} me=${me} />`
-        : html`<${JoinGlobalCard} />`}
-      ${friends.problem && html`<div class="friends-problem">⚠︎ ${friends.problem}</div>`}
-    </div>
-  `;
-}
-
-function GlobalBoard({ board, me }) {
-  const line = (place, name, total, isMe) => html`
-    <div class="standing global-line ${isMe ? 'mine' : ''}">
-      <div class="standing-summary">
-        <span class="place num ${place === 1 ? 'first' : ''}">${place}</span>
-        <span class="name ${isMe ? 'me' : ''}">${name}</span>
-        ${isMe && html`<span class="you">You</span>`}
-        <span class="spacer" />
-        <span class="standing-total num">${Duration.format(total)}</span>
+    <div class="tabs-row">
+      <div class="tabs" ref=${row}>
+        ${tab('All', null)}
+        ${groups.map((g) => tab(groupTitle(g), g.code))}
       </div>
-    </div>`;
-  if (!board) return html`<div class="card board"><div class="board-note">Loading…</div></div>`;
-  const onTop = board.top.some((r) => r.id === me.memberID);
-  return html`
-    <div class="card board">
-      ${board.top.map((r) => html`<div key=${r.id}>${line(r.place, r.name, r.total, r.id === me.memberID)}</div>`)}
-      ${board.top.length === 0 && html`<div class="board-note">Nobody has logged time this week yet.</div>`}
-      ${board.me && !onTop && html`
-        <div class="global-gap">…</div>
-        ${line(board.me.place, me.name, board.me.total, true)}`}
-    </div>
-    ${board.count > 0 && html`<div class="caption global-count">
-      ${board.count === 1 ? '1 person' : `${board.count} people`} logged time this week</div>`}
-  `;
-}
-
-/** The name you go by on the board, what it shows of you, and the way off it. */
-function GlobalYouCard({ me }) {
-  const friends = useFriends();
-  const [name, setName] = useState(me.name);
-  const [confirming, setConfirming] = useState(false);
-  // Leaving the page keeps what you typed, as Enter would.
-  const nameRef = useRef(name);
-  nameRef.current = name;
-  useEffect(() => () => friends.renameGlobal(nameRef.current), []);
-
-  return html`
-    <div class="card group-card">
-      <label class="setting narrow">
-        <span>Your name</span>
-        <input class="field" value=${name} onInput=${(e) => setName(e.currentTarget.value)}
-          onKeyDown=${(e) => e.key === 'Enter' && friends.renameGlobal(name)}
-          onBlur=${() => friends.renameGlobal(name)} />
-      </label>
-      <div class="group-foot">
-        <span class="caption">Shared with everyone: this name and your total time for each of the last 12 weeks.</span>
-        <span class="spacer" />
-        ${confirming
-          ? html`<button class="btn" onClick=${() => setConfirming(false)}>Cancel</button>
-            <button class="btn danger" onClick=${() => friends.leaveGlobal()}
-              title="Your name and weekly totals are deleted from the server">Leave Leaderboard</button>`
-          : html`<button class="btn danger" onClick=${() => setConfirming(true)}>Leave</button>`}
+      <span class="spacer" />
+      <div class="add-menu">
+        <button class="btn icon" title="Add a friend, or start or join a group" onClick=${() => setOpen(!open)}>+</button>
+        ${open && html`
+          <div class="add-menu-list" onMouseLeave=${() => setOpen(false)}>
+            <button onClick=${() => choose('friend')}>Add a Friend…</button>
+            <button onClick=${() => choose('group')}>Start or Join a Group…</button>
+            ${friends.current && html`<${InviteItems} group=${friends.current} onDone=${() => setOpen(false)} />`}
+          </div>`}
       </div>
     </div>
   `;
 }
 
-/** What joining means, before anything is sent. */
-function JoinGlobalCard() {
+/** A friend asking you into one of their groups. */
+function InviteBanner({ invite }) {
   const friends = useFriends();
-  // The name you go by in your groups, if you're in any.
-  const [name, setName] = useState(() => friends.groups.at(-1)?.name ?? '');
-  const hasName = name.trim().length > 0;
-  const join = () => hasName && !friends.working && friends.joinGlobal(name);
+  return html`
+    <div class="card invite">
+      <span class="invite-icon">✉</span>
+      <span>${invite.from ?? 'A friend'} invited you to <b>${inviteTitle(invite)}</b></span>
+      <span class="spacer" />
+      <button class="btn" onClick=${() => friends.decline(invite)}>Decline</button>
+      <button class="btn primary small" disabled=${friends.working} onClick=${() => friends.accept(invite)}>Join</button>
+    </div>
+  `;
+}
+
+/** The name you go by with your friends, or in your groups. */
+const defaultName = (friends) => friends.me?.name ?? friends.groups.at(-1)?.name ?? '';
+
+/** The first time here: two ways in. */
+function WelcomeCard({ setAdding }) {
+  return html`
+    <div class="card join-card">
+      <div class="join-icon"><${PeopleGlyph} /></div>
+      <div class="join-title">Compare weeks with friends</div>
+      <div class="join-text">Add friends one by one to see them all on All, or start a group for a team or a
+        club. Only weekly totals are shared, never the individual entries.</div>
+      <div class="join-row">
+        <button class="btn primary" onClick=${() => setAdding('friend')}>Add a Friend</button>
+        <button class="btn" onClick=${() => setAdding('group')}>Start or Join a Group</button>
+      </div>
+    </div>
+  `;
+}
+
+/** Send your friend code, or enter a friend's. */
+function AddFriendCard({ onDone }) {
+  const friends = useFriends();
+  const [name, setName] = useState(() => defaultName(friends));
+  const [myCode, setMyCode] = useState(null);
+  const [code, setCode] = useState('');
+  const [copied, setCopied] = useState(false);
+  const hasName = !!friends.me || name.trim().length > 0;
+  const add = () => hasName && code && friends.addFriend(code, name).then((ok) => {
+    if (!ok) return;
+    friends.select(null);
+    onDone();
+  });
+  const copy = () => {
+    api.copy(displayCode(myCode));
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  };
 
   return html`
     <div class="card join-card">
-      <div class="join-icon"><${TrophyGlyph} /></div>
-      <div class="join-title">Leaderboard</div>
-      <div class="join-text">See how your week compares with everyone using TimePie.</div>
-      <div class="global-notice">
-        <div class="global-notice-title">If you join, anyone using TimePie can see:</div>
-        <div>• The name you enter below</div>
-        <div>• Your total time for each of the last 12 weeks, kept up to date as you log</div>
-        <div class="global-notice-never">Never what you worked on, how your time splits up, your entries
-          or a running timer. Leaving deletes it all from the server.</div>
+      <div class="join-title">Add a friend</div>
+      <div class="join-text">Send your friend code to a friend, or enter theirs. Each code works once, for a week.</div>
+      ${!friends.me && html`
+        <label class="setting narrow">
+          <span>Your name</span>
+          <input class="field" placeholder="Shown to your friends" value=${name}
+            onInput=${(e) => setName(e.currentTarget.value)} />
+        </label>`}
+      ${myCode
+        ? html`<div class="join-row my-code"><span class="code">${displayCode(myCode)}</span>
+            <button class="btn" onClick=${copy}>${copied ? 'Copied' : 'Copy Code'}</button></div>`
+        : html`<button class="btn primary" disabled=${!hasName || friends.working}
+            onClick=${() => friends.makeFriendCode(name).then(setMyCode)}>Make My Friend Code</button>`}
+      <div class="or"><span />or enter theirs<span /></div>
+      <div class="join-row">
+        <input class="field code-field" placeholder="Friend code" value=${code}
+          onInput=${(e) => setCode(e.currentTarget.value)}
+          onKeyDown=${(e) => e.key === 'Enter' && add()} />
+        <button class="btn" disabled=${!hasName || !code || friends.working} onClick=${add}>Add</button>
       </div>
-      <label class="setting narrow">
-        <span>Your name</span>
-        <input class="field" placeholder="Shown to everyone" value=${name}
-          onInput=${(e) => setName(e.currentTarget.value)}
-          onKeyDown=${(e) => e.key === 'Enter' && join()} />
-      </label>
-      <button class="btn primary" disabled=${!hasName || friends.working} onClick=${join}>Join the Leaderboard</button>
       ${friends.working && html`<div class="caption">Working…</div>`}
+      <button class="btn" onClick=${onDone}>${myCode ? 'Done' : 'Cancel'}</button>
     </div>
   `;
 }
 
-/** Which of your groups is on screen, and the way into another. */
-function GroupPicker({ onAdd }) {
+/** A blank picture, so a dragged tab doesn't leave a copy of itself under the pointer. */
+const NO_DRAG_IMAGE = Object.assign(document.createElement('canvas'), { width: 1, height: 1 });
+
+/** Asks one of your friends into the group on screen, in the + menu. */
+function InviteItems({ group, onDone }) {
   const friends = useFriends();
-  const groups = friends.groups;
+  const candidates = friends.invitable(group.code);
   return html`
-    <div class="group-picker">
-      ${groups.length > 1 && groups.length <= 4 && html`
-        <div class="segmented">
-          ${groups.map((g) => html`
-            <button key=${g.code} class=${g.code === friends.selectedCode ? 'on' : ''}
-              onClick=${() => friends.select(g.code)}>${groupTitle(g)}</button>`)}
-        </div>`}
-      ${groups.length > 4 && html`
-        <select class="field group-select" value=${friends.selectedCode}
-          onChange=${(e) => friends.select(e.currentTarget.value)}>
-          ${groups.map((g) => html`<option key=${g.code} value=${g.code}>${groupTitle(g)}</option>`)}
-        </select>`}
-      <span class="spacer" />
-      <button class="btn" onClick=${onAdd} title="Start or join another group">+ Add Group</button>
-    </div>
+    <div class="menu-divider" />
+    <div class="menu-heading">Invite to ${groupTitle(group)}</div>
+    ${candidates.map((f) => html`
+      <button key=${f.id} onClick=${() => { onDone(); friends.invite(f.id, group.code); }}>${f.name}</button>`)}
+    ${!candidates.length && html`<div class="menu-note">${friends.friendList.length
+      ? 'All your friends are in this group already.'
+      : 'No friends yet. People from your groups become friends once they update TimePie.'}</div>`}
   `;
 }
 
 /** Ready for the donut. The ids only need to be stable within one person's week. */
 const slicesOf = (standing) => (standing.week?.slices ?? []).map((s, i) => ({ id: i, ...s }));
 
-function Leaderboard({ standings }) {
+function Leaderboard({ standings, alone, rename }) {
+  const friends = useFriends();
+  const [renaming, setRenaming] = useState(false);
+  const menu = async (s) => {
+    if (s.isMe) {
+      const choice = await api.contextMenu([{ id: 'rename', label: 'Change Your Name…' }]);
+      if (choice === 'rename') setRenaming(true);
+      return;
+    }
+    const choice = await api.contextMenu([{ id: 'remove', label: 'Remove Friend…' }]);
+    if (choice === 'remove' && confirm(`Remove ${s.name}?\n\nYou stop seeing each other's weeks on All. Groups you share stay as they are.`)) {
+      friends.removeFriend(s.id);
+    }
+  };
   const [expanded, setExpanded] = useState(() => new Set());
   const toggle = (id) => setExpanded((open) => {
     const next = new Set(open);
@@ -1648,21 +1729,27 @@ function Leaderboard({ standings }) {
   return html`
     <div class="card board">
       ${standings.map((s) => html`
-        <div key=${s.id} class="standing ${s.total === 0 ? 'zero' : ''}">
-          <div class="standing-summary" onClick=${() => s.total > 0 && toggle(s.id)}
-            title=${s.total > 0 ? 'Click to see their week' : 'Nothing logged this week'}>
+        <div key=${s.id} class="standing ${s.total === 0 ? 'zero' : ''}"
+          onContextMenu=${(e) => { if (s.isFriend || s.isMe) { e.preventDefault(); menu(s); } }}>
+          <div class="standing-summary" onClick=${() => s.total > 0 && !(s.isMe && renaming) && toggle(s.id)}
+            title=${s.isMe ? 'Right-click to change your name'
+              : s.total > 0 ? 'Click to see their week' : 'Nothing logged this week'}>
             <span class="place num ${s.place === 1 ? 'first' : ''}">${s.place ?? '–'}</span>
             <${Donut} slices=${slicesOf(s)} size=${22} compact />
-            <span class="name ${s.isMe ? 'me' : ''}">${s.name}</span>
+            ${s.isMe && renaming
+              ? html`<span onClick=${stop}><${InlineField} initial=${s.name}
+                  onCommit=${(v) => { if (v.trim()) rename(v); setRenaming(false); }}
+                  onCancel=${() => setRenaming(false)} /></span>`
+              : html`<span class="name ${s.isMe ? 'me' : ''}">${s.name}</span>`}
             ${s.isMe && html`<span class="you">You</span>`}
+            ${s.group && html`<span class="you" title=${`In ${s.group}. Becomes a friend once their TimePie is up to date.`}>${s.group}</span>`}
             ${s.live && html`<${LiveBadge} live=${s.live} />`}
             <span class="spacer" />
             <span class="standing-total num">${Duration.format(s.total)}</span>
           </div>
           ${expanded.has(s.id) && s.total > 0 && html`<${Breakdown} standing=${s} />`}
         </div>`)}
-      ${standings.length === 1 && html`
-        <div class="board-note">Nobody else is here yet. Send your friends the group code below.</div>`}
+      ${standings.length === 1 && html`<div class="board-note">${alone}</div>`}
     </div>
   `;
 }
@@ -1703,17 +1790,16 @@ function Breakdown({ standing }) {
 }
 
 /**
- * The group on screen, how you appear in it, and the way out. Only the code shows until
- * you open the settings.
+ * The group on screen: its code, its settings and the way out, in a slim panel at the
+ * bottom of the window. Collapsed to one line, like history, as you need it seldom.
  */
-function GroupCard({ group: s }) {
+function GroupPanel({ group: s }) {
   const friends = useFriends();
-  const [showingSettings, setShowingSettings] = useState(false);
-  const [name, setName] = useState(s.name);
+  const [expanded, setExpanded] = useState(false);
   const [label, setLabel] = useState(s.label ?? '');
   const [copied, setCopied] = useState(false);
-  const drafts = useRef();
-  drafts.current = { name, label };
+  const labelRef = useRef(label);
+  labelRef.current = label;
 
   // Someone else renamed the group: follow them, unless you're typing a name yourself.
   const heardLabel = useRef(s.label ?? '');
@@ -1723,16 +1809,12 @@ function GroupCard({ group: s }) {
     heardLabel.current = now;
   }, [s.label]);
 
-  const commitDrafts = () => {
-    friends.rename(s.code, drafts.current.name);
-    friends.setLabel(s.code, drafts.current.label);
-  };
   // Leaving the screen, or this group, keeps what you typed, as Enter would.
-  useEffect(() => commitDrafts, []);
-  // So does closing the settings.
-  const toggleSettings = () => {
-    if (showingSettings) commitDrafts();
-    setShowingSettings(!showingSettings);
+  useEffect(() => () => friends.setLabel(s.code, labelRef.current), []);
+  // So does closing the panel.
+  const toggle = () => {
+    if (expanded) friends.setLabel(s.code, label);
+    setExpanded(!expanded);
   };
 
   const copy = () => {
@@ -1740,50 +1822,43 @@ function GroupCard({ group: s }) {
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };
-
   const leave = () => {
-    if (confirm(`Leave ${groupTitle(s)}?\n\nYour weeks are removed from its leaderboard. You can join again with the code.`)) friends.leave();
+    if (confirm(`Leave ${groupTitle(s)}?\n\nYour weeks are removed from the group. You can join again with the code. Your friends stay on All.`)) friends.leave();
   };
   const blurOnEnter = (e) => { if (e.key === 'Enter' || e.key === 'Escape') e.currentTarget.blur(); };
 
   return html`
-    <div class="card group-card">
-      <div class="group-head">
-        <div>
-          <div class="caption">Group code</div>
+    <div class="history group-panel">
+      <button class="history-toggle" onClick=${toggle}
+        title=${expanded ? 'Hide the group code and settings' : 'The group code, its name, and leaving'}>
+        <${Chevron} dir=${expanded ? 'down' : 'right'} size=${9} />
+        <span class="grow">code</span>
+      </button>
+      ${expanded && html`
+      <div class="group-panel-body">
+        <div class="group-head">
           <div class="code">${displayCode(s.code)}</div>
+          <span class="spacer" />
+          <button class="btn" onClick=${copy}>${copied ? 'Copied' : 'Copy Code'}</button>
+          <button class="btn" onClick=${() => api.openPage(friends.pageURL)}
+            title="The same group as a web page, for checking on your phone">Open in Browser</button>
         </div>
-        <span class="spacer" />
-        <button class="btn" onClick=${copy}>${copied ? 'Copied' : 'Copy Code'}</button>
-        <button class="btn" onClick=${() => api.openPage(friends.pageURL)}
-          title="The same leaderboard as a web page, for checking on your phone">Open in Browser</button>
-        <button class="btn icon" onClick=${toggleSettings}
-          title=${showingSettings ? 'Hide group settings' : 'Group name, your name, and leaving'}>
-          <span class="chevron ${showingSettings ? 'flipped' : ''}"><${Chevron} dir="down" /></span>
-        </button>
-      </div>
-      ${showingSettings && html`
-      <div class="divider" />
-      <label class="setting" title="Everyone in the group sees this name">
-        <span>Group name</span>
-        <input class="field" placeholder=${displayCode(s.code)} value=${label}
-          onInput=${(e) => setLabel(e.currentTarget.value)}
-          onKeyDown=${blurOnEnter} onBlur=${() => friends.setLabel(s.code, label)} />
-      </label>
-      <label class="setting">
-        <span>Your name</span>
-        <input class="field" value=${name} onInput=${(e) => setName(e.currentTarget.value)}
-          onKeyDown=${blurOnEnter} onBlur=${() => friends.rename(s.code, name)} />
-      </label>
-      <label class="setting" title="Friends still see your total and the coloured slices, but not what they're called">
-        <span>Hide my activity names</span>
-        <input type="checkbox" class="switch" checked=${s.hideNames}
-          onChange=${(e) => friends.setHideNames(s.code, e.currentTarget.checked)} />
-      </label>
-      <div class="group-foot">
-        <span class="caption">Shared: your name, the last 12 weeks’ totals per activity, and a running timer.</span>
-        <span class="spacer" />
-        <button class="btn danger" onClick=${leave}>Leave Group</button>
+        <label class="setting" title="Everyone in the group sees this name">
+          <span>Group name</span>
+          <input class="field" placeholder=${displayCode(s.code)} value=${label}
+            onInput=${(e) => setLabel(e.currentTarget.value)}
+            onKeyDown=${blurOnEnter} onBlur=${() => friends.setLabel(s.code, label)} />
+        </label>
+        <label class="setting" title="The group still sees your total and the coloured slices, but not what they're called">
+          <span>Hide my activity names in this group</span>
+          <input type="checkbox" class="switch" checked=${s.hideNames}
+            onChange=${(e) => friends.setHideNames(s.code, e.currentTarget.checked)} />
+        </label>
+        <div class="group-foot">
+          <span class="caption">Right-click yourself in the list to change your name here.</span>
+          <span class="spacer" />
+          <button class="btn danger" onClick=${leave}>Leave Group</button>
+        </div>
       </div>`}
     </div>
   `;
@@ -1795,8 +1870,8 @@ function GroupCard({ group: s }) {
  */
 function JoinGroupCard({ onDone, onCancel }) {
   const friends = useFriends();
-  // The name you go by in your other groups, if you have any.
-  const [name, setName] = useState(() => friends.groups.at(-1)?.name ?? '');
+  // The name you go by with your friends, if you have any.
+  const [name, setName] = useState(() => defaultName(friends));
   const [code, setCode] = useState('');
   const hasName = name.trim().length > 0;
   const join = () => hasName && code && friends.join(code, name).then((ok) => ok && onDone());
@@ -1804,8 +1879,8 @@ function JoinGroupCard({ onDone, onCancel }) {
   return html`
     <div class="card join-card">
       <div class="join-icon"><${PeopleGlyph} /></div>
-      <div class="join-title">${onCancel ? 'Add another group' : 'Compare weeks with friends'}</div>
-      <div class="join-text">Start a group and send its code to your friends, or join theirs.
+      <div class="join-title">Start or join a group</div>
+      <div class="join-text">Start a group and invite your friends, or join theirs with its code.
         Only weekly totals are shared, never the individual entries.</div>
       <label class="setting narrow">
         <span>Your name</span>

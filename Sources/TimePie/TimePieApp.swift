@@ -2,9 +2,16 @@ import SwiftUI
 
 @main
 struct TimePieApp: App {
-    @State private var store = Store()
+    @State private var store: Store
     @State private var friends = Friends()
     @State private var updates = Updates()
+    private let power: PowerWatch
+
+    init() {
+        let store = Store()
+        _store = State(initialValue: store)
+        power = PowerWatch(store: store)
+    }
 
     var body: some Scene {
         WindowGroup("TimePie") {

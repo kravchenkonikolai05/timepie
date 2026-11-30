@@ -1,10 +1,10 @@
-// Port of Friends.swift. Comparing weeks with groups of friends, and with everyone on
-// the global board.
+// Port of Friends.swift. Comparing weeks with your friends, all of them at once, and in
+// groups.
 //
-// Nothing leaves the computer until you start or join a group. From then on, every
-// change pushes a summary of your last twelve weeks to each group you're in — a total
-// and the slices, with the activity names left out if you'd rather — and never the
-// entries themselves. The global board, once joined, gets only the weekly totals.
+// Nothing leaves the computer until you add a friend or start or join a group. From then
+// on, every change pushes a summary of your last twelve weeks to your friends and to each
+// group you're in — a total and the slices, with the activity names left out if you'd
+// rather — and never the entries themselves.
 
 import * as W from './model.js';
 
@@ -15,14 +15,46 @@ const WEEKS_SHARED = 12;
  * hasn't heard from in a while, so a timer that dies with its app doesn't linger.
  */
 const LIVE_HEARTBEAT = 60000;
-/** Stands in for a group code among the pushes owed. Codes are upper case, so it can't clash. */
-const GLOBAL = 'global';
+/**
+ * Stands in for a group code among the pushes owed: what your friends see. Codes are upper
+ * case, so it can't clash.
+ */
+const ME = 'me';
 
 /** "ABCDEF" reads as "ABC-DEF". */
 export const displayCode = (code) => (code.length === 6 ? `${code.slice(0, 3)}-${code.slice(3)}` : code);
 
 /** The group's name, shared by everyone in it, or else its code. */
 export const groupTitle = (group) => group.label?.trim() || displayCode(group.code);
+
+/** The group a friend invited you to, by name or else its code. */
+export const inviteTitle = (invite) => invite.name?.trim() || displayCode(invite.code);
+
+/**
+ * The same person in two groups: their weeks, totals and slices to the minute. Names can
+ * differ from group to group, so they only count with nothing logged.
+ */
+const fingerprint = (m) => (m.weeks.length
+  ? m.weeks.map((w) => `${w.week}=${w.total}:${w.slices.map((s) => s.minutes).sort().join(',')}`).sort().join(';')
+  : `name:${m.name.toLowerCase()}`);
+
+/** Highest total first, with places. Equal totals share one; nobody places with nothing logged. */
+function ranked(rows) {
+  rows.forEach((r) => { r.total = r.week?.total ?? 0; });
+  rows.sort((a, b) => b.total - a.total || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  let place = 0;
+  rows.forEach((r, i) => {
+    if (i === 0 || r.total !== rows[i - 1].total) place = i + 1;
+    r.place = r.total > 0 ? place : null;
+  });
+  return rows;
+}
+
+/** Running timers count up from when they started on this computer's clock. */
+const startingTimers = (members) => {
+  const fetchedAt = Date.now();
+  return members.map((m) => (m.live ? { ...m, live: { ...m.live, startedAt: fetchedAt - m.live.seconds * 1000 } } : m));
+};
 
 /** The same weeks for a group you keep your activity names from. */
 const hidingNames = (weeks) =>
@@ -36,10 +68,20 @@ class Problem extends Error {
 }
 
 export class Friends {
-  /** Each group you're in, as { code, memberID, token, name, hideNames, label }. */
+  /** Each group you're in, as { code, memberID, token, name, hideNames, label }, in the order of the tabs. */
   groups = [];
-  /** The group on screen. */
+  /** The group on screen. Null for All, everyone you're friends with. */
   selectedCode = null;
+  /**
+   * You, the same to all your friends and groups, as { id, token, name, hideNames, connected }.
+   * `connected` says everyone you shared a group with has been made a friend: done once,
+   * when 2.9.0 first runs.
+   */
+  me = null;
+  /** Your friends' weeks, as the server last said. */
+  friendList = [];
+  /** Groups friends invited you to, as { code, name, from }. */
+  invites = [];
   /** The last thing that went wrong, worded for the person reading it. */
   problem = null;
   working = false;
@@ -58,12 +100,6 @@ export class Friends {
   #liveTimer = null;
   /** The last timer update sent, so one in flight can't land after a stop. */
   #liveSending = Promise.resolve();
-  /** You on the global board as { memberID, token, name }, once you've joined it. */
-  global = null;
-  /** Weeks of the global board as the server last sent them, by their Monday. */
-  #globalBoards = new Map();
-  /** The week the board is open on, fetched again after each push. */
-  #globalWeek = null;
 
   constructor(json, persist) {
     this.#persist = persist;
@@ -72,15 +108,23 @@ export class Friends {
       // Before there could be several groups the file held one group alone.
       if (Array.isArray(saved?.groups)) {
         this.groups = saved.groups;
-        this.selectedCode = saved.selected ?? null;
-        this.global = saved.global ?? null;
+        this.me = saved.me ?? null;
+        // Coming from before 2.9.0, open on All, where everyone now is.
+        this.selectedCode = saved.me ? saved.selected ?? null : null;
       } else if (saved?.code) {
         this.groups = [saved];
       }
     } catch {
       this.groups = [];
     }
-    if (!this.current) this.selectedCode = this.groups[0]?.code ?? null;
+    if (!this.current) this.selectedCode = null;
+    // In groups from before 2.9.0: become a person, and friends with everyone in them.
+    // The global board, if you were on it, is gone with this file's old shape.
+    if (!this.me && this.groups.length) {
+      this.me = { id: crypto.randomUUID().toUpperCase(), token: makeToken(), name: this.groups.at(-1).name,
+        hideNames: false, connected: false };
+      this.#save();
+    }
   }
 
   get current() {
@@ -105,12 +149,117 @@ export class Friends {
     return this.current ? `${SERVER}/g/${this.current.code}` : null;
   }
 
+  /** Null for All. */
   select(code) {
-    if (code === this.selectedCode || !this.groups.some((g) => g.code === code)) return;
+    if (code === this.selectedCode || (code != null && !this.groups.some((g) => g.code === code))) return;
     this.selectedCode = code;
     this.problem = null;
     this.#save();
     this.refresh();
+  }
+
+  /** Moves a group's tab to where another one is, or to the end. */
+  move(code, target) {
+    const from = this.groups.findIndex((g) => g.code === code);
+    if (code === target || from < 0) return;
+    const groups = [...this.groups];
+    const [group] = groups.splice(from, 1);
+    const found = groups.findIndex((g) => g.code === target);
+    const to = found < 0 ? groups.length : found;
+    // Dropped on a tab further right, it goes after that tab.
+    groups.splice(to >= from && found >= 0 ? to + 1 : to, 0, group);
+    this.groups = groups;
+    this.#save();
+  }
+
+  // MARK: You and your friends
+
+  /** Makes you a person for your friends, if you aren't one yet. */
+  #becomeMe(name) {
+    if (this.me) return;
+    this.me = { id: crypto.randomUUID().toUpperCase(), token: makeToken(), name: name.trim() || 'Me',
+      hideNames: false, connected: true };
+    this.#save();
+    // The groups you're in learn who you are on their next push.
+    this.#schedulePush([ME, ...this.groups.map((g) => g.code)], 0);
+  }
+
+  /** Resolves to a code for a friend to enter, good for a week, or null. A new one replaces the last. */
+  async makeFriendCode(name) {
+    let code = null;
+    await this.#run(async () => {
+      this.#becomeMe(name);
+      await this.#pushMe();
+      code = (await this.#meRequest('POST', 'codes')).code;
+    });
+    return code;
+  }
+
+  /** Resolves true once you're friends. */
+  addFriend(raw, name) {
+    const code = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (code.length !== 6) {
+      this.problem = 'A friend code is six letters and numbers, like ABC-DEF.';
+      this.#changed();
+      return Promise.resolve(false);
+    }
+    return this.#run(async () => {
+      this.#becomeMe(name);
+      await this.#pushMe();
+      await this.#meRequest('POST', 'friends', { code });
+      await this.#fetchFriends();
+    });
+  }
+
+  removeFriend(id) {
+    return this.#run(async () => {
+      await this.#meRequest('DELETE', `friends/${id}`);
+      this.friendList = this.friendList.filter((f) => f.id !== id);
+    });
+  }
+
+  setMyName(name) {
+    const trimmed = name.trim();
+    if (!this.me || !trimmed || trimmed === this.me.name) return;
+    this.me = { ...this.me, name: trimmed };
+    this.#save();
+    this.#schedulePush([ME], 0);
+  }
+
+  setMyHideNames(hide) {
+    if (!this.me || this.me.hideNames === hide) return;
+    this.me = { ...this.me, hideNames: hide };
+    this.#save();
+    this.#schedulePush([ME], 0);
+    if (this.myTimer) this.#sendLive([ME]);
+  }
+
+  /** Your friends who aren't in the group yet. */
+  invitable(code) {
+    const inside = new Set((this.#membersByGroup.get(code) ?? []).map((m) => m.person).filter(Boolean));
+    return this.friendList.filter((f) => !inside.has(f.id))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  }
+
+  /** Resolves true once the invite is on its way to them. */
+  invite(friend, code) {
+    return this.#run(() => this.#meRequest('POST', 'invites', { group: code, to: friend }));
+  }
+
+  /** Resolves true once you're in the group. */
+  async accept(invite) {
+    const joined = await this.join(invite.code, this.me?.name ?? this.groups.at(-1)?.name ?? '');
+    if (joined) {
+      this.invites = this.invites.filter((i) => i.code !== invite.code);
+      this.#changed();
+    }
+    return joined;
+  }
+
+  async decline(invite) {
+    this.invites = this.invites.filter((i) => i.code !== invite.code);
+    this.#changed();
+    await this.#meRequest('DELETE', `invites/${invite.code}`).catch(() => {});
   }
 
   // MARK: Joining and leaving
@@ -143,6 +292,8 @@ export class Friends {
   }
 
   async #enter(code, name) {
+    this.#becomeMe(name);
+    await this.#pushMe();
     this.groups = [...this.groups,
       { code, memberID: crypto.randomUUID().toUpperCase(), token: makeToken(), name: name.trim(), hideNames: false }];
     this.selectedCode = code;
@@ -208,7 +359,7 @@ export class Friends {
     this.#membersByGroup.delete(code);
     this.#pushPending.delete(code);
     this.#namePending.delete(code);
-    if (this.selectedCode === code) this.selectedCode = this.groups[0]?.code ?? null;
+    if (this.selectedCode === code) this.selectedCode = null;
     this.#save();
   }
 
@@ -224,7 +375,7 @@ export class Friends {
     if (!force && JSON.stringify(summaries) === JSON.stringify(this.mine)) return;
     this.mine = summaries;
     this.#changed();
-    this.#schedulePush([...this.groups.map((g) => g.code), ...(this.global ? [GLOBAL] : [])], delay);
+    this.#schedulePush([...this.groups.map((g) => g.code), ...(this.me ? [ME] : [])], delay);
   }
 
   #schedulePush(codes, delay) {
@@ -246,7 +397,7 @@ export class Friends {
     this.#changed();
     clearInterval(this.#liveTimer);
     this.#liveTimer = null;
-    const beat = () => this.#sendLive(this.groups.map((g) => g.code));
+    const beat = () => this.#sendLive([ME, ...this.groups.map((g) => g.code)]);
     beat();
     if (timer) this.#liveTimer = setInterval(beat, LIVE_HEARTBEAT);
   }
@@ -255,6 +406,17 @@ export class Friends {
     // One after another, so a beat still in flight can't land after a stop.
     this.#liveSending = this.#liveSending.then(async () => {
       for (const code of codes) {
+        if (code === ME) {
+          const me = this.me;
+          const t = this.myTimer;
+          if (!me) continue;
+          const live = t && {
+            name: me.hideNames ? null : t.name, colorSlot: t.colorSlot,
+            seconds: Math.max(0, Math.floor((Date.now() - t.startedAt) / 1000)),
+          };
+          await this.#meRequest('PUT', 'live', { live: live ?? null }).catch(() => {});
+          continue;
+        }
         const g = this.groups.find((g) => g.code === code);
         if (!g) continue;
         const t = this.myTimer;
@@ -270,19 +432,22 @@ export class Friends {
   }
 
   /**
-   * Fetches every group's weeks and name, the one on screen first, and sends anything an
-   * earlier attempt didn't get through.
+   * Fetches your friends and every group's weeks and name, the one on screen first, and
+   * sends anything an earlier attempt didn't get through.
    */
   refresh() {
-    const current = this.current;
-    if (!current) return Promise.resolve(false);
+    if (!this.me && !this.groups.length) return Promise.resolve(false);
     return this.#run(async () => {
       // One unreachable group shouldn't keep the others stale.
       let firstProblem = null;
       const attempt = (work) => work().catch((e) => { firstProblem ??= e; });
       await attempt(() => this.#pushPendingGroups());
-      const others = this.groups.map((g) => g.code).filter((c) => c !== current.code);
-      for (const code of [current.code, ...others]) await attempt(() => this.#fetch(code));
+      await attempt(() => this.#connectGroupmates());
+      const selected = this.selectedCode;
+      if (selected == null) await attempt(() => this.#fetchFriends());
+      const others = this.groups.map((g) => g.code).filter((c) => c !== selected);
+      for (const code of [...(selected ? [selected] : []), ...others]) await attempt(() => this.#fetch(code));
+      if (selected != null) await attempt(() => this.#fetchFriends());
       // After fetching, so a name from 1.4.0 found just now goes up straight away.
       await attempt(() => this.#sendPendingNames());
       if (firstProblem) throw firstProblem;
@@ -292,14 +457,16 @@ export class Friends {
   /** Tries every group still owed a push, then reports the first thing that failed. */
   async #pushPendingGroups() {
     let firstProblem = null;
-    for (const code of [...this.#pushPending].sort()) {
+    // You first, so the groups' rows can say who you are.
+    const codes = [...this.#pushPending].sort((a, b) => (a === ME ? -1 : b === ME ? 1 : a < b ? -1 : 1));
+    for (const code of codes) {
       await this.#push(code).catch((e) => { firstProblem ??= e; });
     }
     if (firstProblem) throw firstProblem;
   }
 
   async #push(code) {
-    if (code === GLOBAL) return this.#pushGlobal();
+    if (code === ME) return this.#pushMe();
     const g = this.groups.find((g) => g.code === code);
     if (!g) {
       this.#pushPending.delete(code);
@@ -308,7 +475,8 @@ export class Friends {
     this.#pushPending.add(code);
     const weeks = g.hideNames ? hidingNames(this.mine) : this.mine;
     try {
-      await this.#request('PUT', `/api/groups/${code}/members/${g.memberID}`, { name: g.name, weeks }, g.token);
+      await this.#request('PUT', `/api/groups/${code}/members/${g.memberID}`,
+        { name: g.name, weeks, person: this.me?.id, personToken: this.me?.token }, g.token);
     } catch (e) {
       if (e.status !== 404) throw e;
       this.#forget(code);
@@ -342,11 +510,7 @@ export class Friends {
     if (!g) return;
     try {
       const response = await this.#request('GET', `/api/groups/${code}`);
-      // Running timers count up from when they started on this computer's clock, so the
-      // clocks never have to agree.
-      const fetchedAt = Date.now();
-      this.#membersByGroup.set(code, response.members.map((m) => (m.live
-        ? { ...m, live: { ...m.live, startedAt: fetchedAt - m.live.seconds * 1000 } } : m)));
+      this.#membersByGroup.set(code, startingTimers(response.members));
       // A rename still on its way here wins over the name it's replacing.
       if (this.#namePending.has(code)) return;
       const now = this.groups.find((g) => g.code === code);
@@ -365,6 +529,46 @@ export class Friends {
     }
   }
 
+  async #pushMe() {
+    const me = this.me;
+    if (!me) {
+      this.#pushPending.delete(ME);
+      return;
+    }
+    this.#pushPending.add(ME);
+    await this.#meRequest('PUT', null, { name: me.name, weeks: me.hideNames ? hidingNames(this.mine) : this.mine });
+    this.#pushPending.delete(ME);
+  }
+
+  async #fetchFriends() {
+    if (!this.me) return;
+    const response = await this.#meRequest('GET', 'friends');
+    this.friendList = startingTimers(response.friends);
+    this.invites = response.invites;
+    this.#changed();
+  }
+
+  /**
+   * The once-only move from 2.8: everyone you share a group with becomes a friend. The
+   * groups must know who you are first, so they're pushed before.
+   */
+  async #connectGroupmates() {
+    if (!this.me || this.me.connected) return;
+    await this.#pushMe();
+    for (const g of this.groups) await this.#push(g.code);
+    await this.#meRequest('POST', 'connect');
+    this.me = { ...this.me, connected: true };
+    this.#save();
+  }
+
+  /** Your own row, from what's on this computer, so it's never a push behind. */
+  #myStanding(name, hideNames, id, key) {
+    const weeks = hideNames ? hidingNames(this.mine) : this.mine;
+    const t = this.myTimer;
+    const live = t && { name: hideNames ? null : t.name, colorSlot: t.colorSlot, startedAt: t.startedAt };
+    return { id, name, isMe: true, week: weeks.find((w) => w.week === key) ?? null, live };
+  }
+
   /**
    * Everyone in the group on screen for one week, highest total first, each as
    * { id, name, isMe, week, live, total, place }. Your own row uses what's on this computer.
@@ -376,97 +580,45 @@ export class Friends {
       .map((m) => ({
         id: m.id, name: m.name, isMe: false, week: m.weeks.find((w) => w.week === key) ?? null, live: m.live ?? null,
       }));
-    if (g) {
-      const weeks = g.hideNames ? hidingNames(this.mine) : this.mine;
-      const t = this.myTimer;
-      const live = t && { name: g.hideNames ? null : t.name, colorSlot: t.colorSlot, startedAt: t.startedAt };
-      rows.push({ id: g.memberID, name: g.name, isMe: true, week: weeks.find((w) => w.week === key) ?? null, live });
-    }
-    rows.forEach((r) => { r.total = r.week?.total ?? 0; });
-    rows.sort((a, b) => b.total - a.total || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
-    // Equal totals share a place; nobody places with nothing logged.
-    let place = 0;
-    rows.forEach((r, i) => {
-      if (i === 0 || r.total !== rows[i - 1].total) place = i + 1;
-      r.place = r.total > 0 ? place : null;
-    });
-    return rows;
+    if (g) rows.push(this.#myStanding(g.name, g.hideNames, g.memberID, key));
+    return ranked(rows);
   }
-
-  // MARK: The global board
 
   /**
-   * One week of the board everyone can join, as { count, top: [{ id, name, total, place }],
-   * me: { total, place } | null }. It holds names and weekly totals, nothing more.
+   * All your friends for one week, highest total first, and you. A friend has `isFriend`.
+   *
+   * People in your groups whose app is from before 2.9.0 have no person id, so they can't
+   * be friends yet. They're here too, until they update, with the `group` they're from.
+   * Someone in two groups is in each as a different row; the same weeks to the minute
+   * tell it's one person.
    */
-  globalBoard(weekDate) {
-    return this.#globalBoards.get(W.DayStamp.string(W.weekStart(weekDate))) ?? null;
-  }
-
-  /** Resolves true once you're on the board. */
-  joinGlobal(name) {
-    return this.#run(async () => {
-      this.global = { memberID: crypto.randomUUID().toUpperCase(), token: makeToken(), name: name.trim() };
-      this.#save();
-      await this.#pushGlobal();
-    });
-  }
-
-  /** Takes your weeks off the board. Even if the server can't be reached, this app stops sending. */
-  async leaveGlobal() {
-    const g = this.global;
-    if (!g) return;
-    await this.#request('DELETE', `/api/global/members/${g.memberID}`, null, g.token).catch(() => {});
-    this.global = null;
-    this.#globalBoards.clear();
-    this.#pushPending.delete(GLOBAL);
-    this.problem = null;
-    this.#save();
-  }
-
-  renameGlobal(name) {
-    const trimmed = name.trim();
-    if (!this.global || !trimmed || trimmed === this.global.name) return;
-    this.global = { ...this.global, name: trimmed };
-    this.#save();
-    this.#schedulePush([GLOBAL], 0);
-  }
-
-  /** Fetches one week of the board, sending anything still owed first. */
-  refreshGlobal(weekDate) {
+  everyone(weekDate) {
     const key = W.DayStamp.string(W.weekStart(weekDate));
-    this.#globalWeek = key;
-    return this.#run(async () => {
-      if (this.#pushPending.has(GLOBAL)) await this.#pushGlobal();
-      await this.#fetchGlobal(key);
-    });
-  }
-
-  async #pushGlobal() {
-    const g = this.global;
-    if (!g) {
-      this.#pushPending.delete(GLOBAL);
-      return;
+    const rows = this.friendList.map((f) => ({
+      id: f.id, name: f.name, isMe: false, isFriend: true,
+      week: f.weeks.find((w) => w.week === key) ?? null, live: f.live ?? null,
+    }));
+    const myRows = new Set(this.groups.map((g) => g.memberID));
+    const seen = new Set();
+    for (const g of this.groups) {
+      for (const m of this.#membersByGroup.get(g.code) ?? []) {
+        if (m.person || myRows.has(m.id)) continue;
+        const print = fingerprint(m);
+        if (seen.has(print)) continue;
+        seen.add(print);
+        rows.push({ id: m.id, name: m.name, isMe: false, group: groupTitle(g),
+          week: m.weeks.find((w) => w.week === key) ?? null, live: m.live ?? null });
+      }
     }
-    this.#pushPending.add(GLOBAL);
-    const weeks = this.mine.map((w) => ({ week: w.week, total: w.total }));
-    await this.#request('PUT', `/api/global/members/${g.memberID}`, { name: g.name, weeks }, g.token);
-    this.#pushPending.delete(GLOBAL);
-    // So your new total shows in your place straight away.
-    if (this.#globalWeek) await this.#fetchGlobal(this.#globalWeek);
-  }
-
-  async #fetchGlobal(key) {
-    const me = this.global ? `?me=${this.global.memberID}` : '';
-    this.#globalBoards.set(key, await this.#request('GET', `/api/global/${key}${me}`));
-    this.#changed();
+    if (this.me) rows.push(this.#myStanding(this.me.name, this.me.hideNames, this.me.id, key));
+    return ranked(rows);
   }
 
   // MARK: Plumbing
 
   #save() {
-    this.#persist(this.groups.length || this.global
-      ? JSON.stringify({ groups: this.groups, selected: this.selectedCode, global: this.global ?? undefined }, null, 2)
+    this.#persist(this.groups.length || this.me
+      ? JSON.stringify({ groups: this.groups, selected: this.selectedCode, me: this.me ?? undefined }, null, 2)
       : null);
     this.#changed();
   }
@@ -489,6 +641,13 @@ export class Friends {
       this.working = false;
       this.#changed();
     }
+  }
+
+  /** A request about you, with your token. A null path is you yourself. */
+  #meRequest(method, path, body = null) {
+    if (!this.me) return Promise.reject(new Problem('Add a friend first.'));
+    const base = `/api/people/${this.me.id}`;
+    return this.#request(method, path ? `${base}/${path}` : base, body, this.me.token);
   }
 
   async #request(method, path, body = null, token = null) {

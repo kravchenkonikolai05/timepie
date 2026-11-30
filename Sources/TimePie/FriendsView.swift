@@ -1,27 +1,44 @@
 import AppKit
 import SwiftUI
 
-/// A group's week as a leaderboard, in place of your own chart and rows. It follows
-/// the week the window is on, so the arrows and History move it like everything else.
+/// Your friends' week, all of them on All or one group at a time, in place of your own
+/// chart and rows. It follows the week the window is on, so the arrows and History move
+/// it like everything else.
 struct FriendsView: View {
     let week: Date
 
     @Environment(Friends.self) private var friends
-    /// Starting or joining one more group, over the one on screen.
-    @State private var adding = false
+    /// Adding a friend, or starting or joining a group, over the tab on screen.
+    /// TIMEPIE_SHOW_ADD_FRIEND opens on adding a friend, for a test run.
+    @State private var adding: Adding? = ProcessInfo.processInfo.environment["TIMEPIE_SHOW_ADD_FRIEND"] != nil
+        ? .friend : nil
+
+    enum Adding { case friend, group }
 
     var body: some View {
         VStack(spacing: 18) {
-            if let group = friends.current, !adding {
-                GroupPicker(onAdd: { adding = true })
-                // Fresh state for each group: nothing open, and its own drafts.
-                Leaderboard(standings: friends.standings(week: week))
-                    .id(group.code)
-                GroupCard(group: group)
-                    .id(group.code)
-            } else {
-                JoinGroupCard(onDone: { adding = false },
-                              onCancel: friends.groups.isEmpty ? nil : { adding = false })
+            ForEach(friends.invites) { InviteBanner(invite: $0) }
+            FriendTabs(adding: $adding)
+            switch adding {
+            case .friend:
+                AddFriendCard(onDone: { adding = nil })
+            case .group:
+                JoinGroupCard(onDone: { adding = nil }, onCancel: { adding = nil })
+            case nil:
+                if let group = friends.current {
+                    // Fresh state for each group: nothing open. Its code and settings
+                    // are in the panel at the bottom of the window.
+                    Leaderboard(standings: friends.standings(week: week),
+                                alone: "Nobody else is here yet. Invite your friends with +, or send them the group code from the panel below.",
+                                rename: { friends.rename(group: group.code, to: $0) })
+                        .id(group.code)
+                } else if friends.me == nil {
+                    WelcomeCard(adding: $adding)
+                } else {
+                    Leaderboard(standings: friends.everyone(week: week),
+                                alone: "No friends here yet. Click + to add one.",
+                                rename: { friends.setMyName($0) })
+                }
             }
             status
         }
@@ -39,11 +56,160 @@ struct FriendsView: View {
     }
 }
 
+// MARK: - Tabs
+
+/// All, then your groups in the order you dragged them into, and the way to add more.
+private struct FriendTabs: View {
+    @Binding var adding: FriendsView.Adding?
+
+    @Environment(Friends.self) private var friends
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Each tab's frame in the row, by group code, and "" for All.
+    @State private var frames: [String: CGRect] = [:]
+    /// The group tab being dragged. It stays in its slot and jumps to the next one once
+    /// the pointer passes that tab's middle, so there's never a second copy on screen.
+    @State private var dragging: String?
+
+    private struct TabFrames: PreferenceKey {
+        static let defaultValue: [String: CGRect] = [:]
+        static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+            value.merge(nextValue()) { $1 }
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    tab("All", code: nil)
+                        .help("All your friends")
+                    ForEach(friends.groups) { group in
+                        tab(group.title, code: group.code)
+                            .scaleEffect(dragging == group.code ? 1.06 : 1)
+                            .shadow(color: .black.opacity(dragging == group.code ? 0.25 : 0), radius: 4, y: 1)
+                            .gesture(dragGesture(group.code))
+                            .contextMenu {
+                                Button("Move Left") { move(group.code, by: -1) }
+                                    .disabled(group.code == friends.groups.first?.code)
+                                Button("Move Right") { move(group.code, by: 1) }
+                                    .disabled(group.code == friends.groups.last?.code)
+                            }
+                            .help("Drag to change the order")
+                    }
+                }
+                .padding(.vertical, 2)
+                .coordinateSpace(name: "tabs")
+                .onPreferenceChange(TabFrames.self) { frames = $0 }
+            }
+            .scrollIndicators(.never)
+
+            Menu {
+                Button("Add a Friend…") { adding = .friend }
+                Button("Start or Join a Group…") { adding = .group }
+                if let group = friends.current {
+                    Divider()
+                    InviteMenu(group: group)
+                }
+            } label: {
+                Image(systemName: "plus")
+            }
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help(friends.current == nil ? "Add a friend, or start or join a group"
+                  : "Add a friend, start or join a group, or invite a friend into this one")
+        }
+    }
+
+    private func tab(_ title: String, code: String?) -> some View {
+        let selected = adding == nil && friends.selectedCode == code
+        return Text(title)
+            .lineLimit(1)
+            .fontWeight(selected ? .semibold : .regular)
+            .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+            .padding(.vertical, 5)
+            .padding(.horizontal, 12)
+            .background(Capsule().fill(selected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.quinary)))
+            .contentShape(Capsule())
+            .onTapGesture {
+                adding = nil
+                friends.select(code)
+            }
+            .background(GeometryReader { geometry in
+                Color.clear.preference(key: TabFrames.self, value: [code ?? "": geometry.frame(in: .named("tabs"))])
+            })
+    }
+
+    private func dragGesture(_ code: String) -> some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .named("tabs"))
+            .onChanged { value in
+                if dragging == nil {
+                    withAnimation(reduceMotion ? Motion.reduced : Motion.snappy) { dragging = code }
+                }
+                makeRoom(for: code, pointer: value.location.x)
+            }
+            .onEnded { _ in
+                withAnimation(reduceMotion ? Motion.reduced : Motion.snappy) { dragging = nil }
+            }
+    }
+
+    /// Moves the dragged tab one slot over once the pointer passes the middle of the tab
+    /// next to it. Past All it can't go: there, a group is first.
+    private func makeRoom(for code: String, pointer x: CGFloat) {
+        guard let i = friends.groups.firstIndex(where: { $0.code == code }) else { return }
+        let animation = reduceMotion ? Motion.reduced : Motion.snappy
+        if i + 1 < friends.groups.count, let next = frames[friends.groups[i + 1].code], x > next.midX {
+            withAnimation(animation) { friends.move(group: code, to: friends.groups[i + 1].code) }
+        } else if i > 0, let previous = frames[friends.groups[i - 1].code], x < previous.midX {
+            withAnimation(animation) { friends.move(group: code, to: friends.groups[i - 1].code) }
+        }
+    }
+
+    private func move(_ code: String, by step: Int) {
+        guard let i = friends.groups.firstIndex(where: { $0.code == code }) else { return }
+        let j = i + step
+        guard friends.groups.indices.contains(j) else { return }
+        friends.move(group: code, to: friends.groups[j].code)
+    }
+}
+
+// MARK: - Invites
+
+/// A friend asking you into one of their groups.
+private struct InviteBanner: View {
+    let invite: Friends.Invite
+
+    @Environment(Friends.self) private var friends
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "envelope.fill")
+                .foregroundStyle(.tint)
+            Text("\(invite.from ?? "A friend") invited you to **\(invite.title)**")
+                .lineLimit(2)
+            Spacer(minLength: 8)
+            Button("Decline") { Task { await friends.decline(invite) } }
+            Button("Join") { Task { await friends.accept(invite) } }
+                .buttonStyle(.borderedProminent)
+                .disabled(friends.isWorking)
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.quinary))
+    }
+}
+
 // MARK: - Leaderboard
 
 private struct Leaderboard: View {
     let standings: [Friends.Standing]
+    /// Shown when you're the only one here.
+    let alone: String
+    /// Changes the name you go by here.
+    let rename: (String) -> Void
 
+    @Environment(Friends.self) private var friends
+    @State private var removing: Friends.Standing?
+    @State private var renaming = false
+    @State private var nameDraft = ""
     @State private var expanded: Set<String> = []
     @State private var hoveredID: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -60,9 +226,19 @@ private struct Leaderboard: View {
                 }
                 .rowChrome(isHovered: hoveredID == standing.id, isDragging: false)
                 .onHover { hoveredID = $0 ? standing.id : nil }
+                .contextMenu {
+                    if standing.isFriend {
+                        Button("Remove Friend…", role: .destructive) { removing = standing }
+                    } else if standing.isMe {
+                        Button("Change Your Name…") {
+                            nameDraft = standing.name
+                            renaming = true
+                        }
+                    }
+                }
             }
             if standings.count == 1 {
-                Text("Nobody else is here yet. Send your friends the group code below.")
+                Text(alone)
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -71,6 +247,20 @@ private struct Leaderboard: View {
         }
         .padding(6)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.quinary))
+        .confirmationDialog("Remove \(removing?.name ?? "")?", isPresented: Binding(
+            get: { removing != nil }, set: { if !$0 { removing = nil } }
+        ), presenting: removing) { standing in
+            Button("Remove Friend", role: .destructive) { Task { await friends.removeFriend(standing.id) } }
+        } message: { _ in
+            Text("You stop seeing each other's weeks on All. Groups you share stay as they are.")
+        }
+        .alert("Your name", isPresented: $renaming) {
+            TextField("Name", text: $nameDraft)
+            Button("Cancel", role: .cancel) {}
+            Button("Change") { rename(nameDraft) }
+        } message: {
+            Text("The name the others here see.")
+        }
     }
 
     private func summary(_ standing: Friends.Standing) -> some View {
@@ -93,6 +283,12 @@ private struct Leaderboard: View {
                     Text("You")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                } else if let group = standing.group {
+                    Text(group)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .help("In \(group). Becomes a friend once their TimePie is up to date.")
                 }
             }
             .foregroundStyle(standing.total == 0 ? .secondary : .primary)
@@ -120,7 +316,8 @@ private struct Leaderboard: View {
                 }
             }
         }
-        .help(standing.total > 0 ? "Click to see their week" : "Nothing logged this week")
+        .help(standing.isMe ? "Right-click to change your name"
+              : standing.total > 0 ? "Click to see their week" : "Nothing logged this week")
     }
 }
 
@@ -240,59 +437,51 @@ private struct GroupPicker: View {
     }
 }
 
-/// The group on screen, how you appear in it, and the way out. Only the code shows
-/// until you open the settings.
-private struct GroupCard: View {
+/// The group on screen: its code, its settings and the way out, on a glass panel at the
+/// bottom of the window. Collapsed to one slim line, like History, as you need it seldom.
+struct GroupPanel: View {
     let group: Friends.Membership
 
     @Environment(Friends.self) private var friends
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var showingSettings = false
-    @State private var nameDraft = ""
+    /// TIMEPIE_SHOW_GROUP_CODE opens on it, for a test run.
+    @State private var expanded = ProcessInfo.processInfo.environment["TIMEPIE_SHOW_GROUP_CODE"] != nil
     @State private var labelDraft = ""
     @State private var confirmingLeave = false
     @State private var copied = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Group code")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text(Friends.display(code: group.code))
-                        .font(.system(size: 17, weight: .semibold, design: .monospaced))
-                        .textSelection(.enabled)
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                // Closing keeps what you typed, as Return would.
+                if expanded { commitDrafts() }
+                withAnimation(reduceMotion ? Motion.reduced : Motion.snappy) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .bold))
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                    Text("Code")
+                        .font(.system(size: 12, weight: .medium))
+                    Spacer()
                 }
-                Spacer()
-                Button(copied ? "Copied" : "Copy Code") { copy(group.code) }
-                if let url = friends.pageURL {
-                    Button("Open in Browser") { NSWorkspace.shared.open(url) }
-                        .help("The same leaderboard as a web page, for checking on your phone")
-                }
-                Button {
-                    // Closing keeps what you typed, as Return would.
-                    if showingSettings { commitDrafts() }
-                    withAnimation(reduceMotion ? Motion.reduced : Motion.snappy) { showingSettings.toggle() }
-                } label: {
-                    Image(systemName: "chevron.down")
-                        .rotationEffect(.degrees(showingSettings ? 180 : 0))
-                }
-                .help(showingSettings ? "Hide group settings" : "Group name, your name, and leaving")
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .help(expanded ? "Hide the group code and settings" : "The group code, its name, and leaving")
 
-            if showingSettings {
+            if expanded {
                 settings
-                    .transition(.opacity.combined(with: .offset(y: -6)))
+                    .padding([.horizontal, .bottom], 14)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         }
-        .padding(14)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.quinary))
-        .onAppear {
-            nameDraft = group.name
-            labelDraft = group.label ?? ""
-        }
+        .glassPanel(cornerRadius: 18)
+        .onAppear { labelDraft = group.label ?? "" }
         // Someone else renamed the group: follow them, unless you're typing a name yourself.
         .onChange(of: group.label) { old, new in
             if labelDraft == (old ?? "") { labelDraft = new ?? "" }
@@ -302,42 +491,43 @@ private struct GroupCard: View {
         .confirmationDialog("Leave \(group.title)?", isPresented: $confirmingLeave) {
             Button("Leave Group", role: .destructive) { Task { await friends.leave() } }
         } message: {
-            Text("Your weeks are removed from its leaderboard. You can join again with the code.")
+            Text("Your weeks are removed from the group. You can join again with the code. Your friends stay on All.")
         }
     }
 
     private var settings: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Divider()
-
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
-                GridRow {
-                    Text("Group name")
-                    TextField(Friends.display(code: group.code), text: $labelDraft)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(maxWidth: 180)
-                        .onSubmit { friends.setLabel(group: group.code, to: labelDraft) }
-                }
-                .help("Everyone in the group sees this name")
-                GridRow {
-                    Text("Your name")
-                    TextField("Name", text: $nameDraft)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(maxWidth: 180)
-                        .onSubmit { friends.rename(group: group.code, to: nameDraft) }
+            HStack(spacing: 10) {
+                Text(Friends.display(code: group.code))
+                    .font(.system(size: 17, weight: .semibold, design: .monospaced))
+                    .textSelection(.enabled)
+                    .fixedSize()
+                Spacer()
+                Button(copied ? "Copied" : "Copy Code") { copy(group.code) }
+                if let url = friends.pageURL {
+                    Button("Open in Browser") { NSWorkspace.shared.open(url) }
+                        .help("The same group as a web page, for checking on your phone")
                 }
             }
 
-            Toggle("Hide my activity names", isOn: Binding(
+            LabeledContent("Group name") {
+                TextField(Friends.display(code: group.code), text: $labelDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 180)
+                    .onSubmit { friends.setLabel(group: group.code, to: labelDraft) }
+            }
+            .help("Everyone in the group sees this name")
+
+            Toggle("Hide my activity names in this group", isOn: Binding(
                 get: { group.hideNames },
                 set: { friends.setHideNames($0, group: group.code) }
             ))
             .toggleStyle(.switch)
             .controlSize(.small)
-            .help("Friends still see your total and the coloured slices, but not what they're called")
+            .help("The group still sees your total and the coloured slices, but not what they're called")
 
             HStack {
-                Text("Shared: your name, the last 12 weeks’ totals per activity, and a running timer.")
+                Text("Right-click yourself in the list to change your name here.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -347,7 +537,6 @@ private struct GroupCard: View {
     }
 
     private func commitDrafts() {
-        friends.rename(group: group.code, to: nameDraft)
         friends.setLabel(group: group.code, to: labelDraft)
     }
 
@@ -383,9 +572,9 @@ private struct JoinGroupCard: View {
                 .symbolRenderingMode(.hierarchical)
 
             VStack(spacing: 6) {
-                Text(onCancel == nil ? "Compare weeks with friends" : "Add another group")
+                Text("Start or join a group")
                     .font(.title3.weight(.semibold))
-                Text("Start a group and send its code to your friends, or join theirs. Only weekly totals are shared, never the individual entries.")
+                Text("Start a group and invite your friends, or join theirs with its code. Only weekly totals are shared, never the individual entries.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -438,15 +627,179 @@ private struct JoinGroupCard: View {
         .padding(.horizontal, 20)
         .frame(maxWidth: .infinity)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.quinary))
-        // The name you go by in your other groups, if you have any.
-        .onAppear {
-            name = friends.groups.last?.name
-                ?? NSFullUserName().split(separator: " ").first.map(String.init) ?? ""
-        }
+        // The name you go by with your friends, if you have any.
+        .onAppear { name = defaultName(friends) }
     }
 
     private func join() {
         guard hasName, !code.isEmpty else { return }
         Task { if await friends.join(code: code, name: name) { onDone() } }
+    }
+}
+
+/// The name you go by with your friends, or else your first name.
+@MainActor
+private func defaultName(_ friends: Friends) -> String {
+    friends.me?.name ?? friends.groups.last?.name
+        ?? NSFullUserName().split(separator: " ").first.map(String.init) ?? ""
+}
+
+/// Asks one of your friends into the group, from the + menu.
+private struct InviteMenu: View {
+    let group: Friends.Membership
+
+    @Environment(Friends.self) private var friends
+
+    var body: some View {
+        let candidates = friends.invitable(to: group.code)
+        Menu("Invite to \(group.title)") {
+            ForEach(candidates) { friend in
+                Button(friend.name) { Task { await friends.invite(friend.id, to: group.code) } }
+            }
+            if candidates.isEmpty {
+                // Friends are only those on All without a group's name beside them.
+                Text(friends.friendList.isEmpty
+                     ? "No friends yet. People from your groups become friends once they update TimePie."
+                     : "All your friends are in this group already.")
+            }
+        }
+    }
+}
+
+// MARK: - You and your friends
+
+/// The first time here: two ways in.
+private struct WelcomeCard: View {
+    @Binding var adding: FriendsView.Adding?
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "person.2.fill")
+                .font(.system(size: 34))
+                .foregroundStyle(.tint)
+                .symbolRenderingMode(.hierarchical)
+            VStack(spacing: 6) {
+                Text("Compare weeks with friends")
+                    .font(.title3.weight(.semibold))
+                Text("Add friends one by one to see them all on All, or start a group for a team or a club. Only weekly totals are shared, never the individual entries.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 10) {
+                Button { adding = .friend } label: { Text("Add a Friend").frame(minWidth: 120) }
+                    .buttonStyle(.borderedProminent)
+                Button { adding = .group } label: { Text("Start or Join a Group").frame(minWidth: 120) }
+            }
+            .controlSize(.large)
+        }
+        .padding(.vertical, 28)
+        .padding(.horizontal, 20)
+        .frame(maxWidth: .infinity)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.quinary))
+    }
+}
+
+/// Send your friend code, or enter a friend's.
+private struct AddFriendCard: View {
+    let onDone: () -> Void
+
+    @Environment(Friends.self) private var friends
+
+    @State private var name = ""
+    @State private var myCode: String?
+    @State private var code = ""
+    @State private var copied = false
+
+    private var hasName: Bool { friends.me != nil || !name.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    var body: some View {
+        VStack(spacing: 16) {
+            VStack(spacing: 6) {
+                Text("Add a friend")
+                    .font(.title3.weight(.semibold))
+                Text("Send your friend code to a friend, or enter theirs. Each code works once, for a week.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if friends.me == nil {
+                LabeledContent("Your name") {
+                    TextField("Shown to your friends", text: $name)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 200)
+                }
+                .frame(maxWidth: 300)
+            }
+
+            if let myCode {
+                HStack(spacing: 12) {
+                    Text(Friends.display(code: myCode))
+                        .font(.system(size: 20, weight: .semibold, design: .monospaced))
+                        .textSelection(.enabled)
+                    Button(copied ? "Copied" : "Copy Code") { copy(myCode) }
+                }
+            } else {
+                Button {
+                    Task { myCode = await friends.makeFriendCode(name: name) }
+                } label: {
+                    Text("Make My Friend Code").frame(minWidth: 160)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(!hasName || friends.isWorking)
+            }
+
+            HStack(spacing: 10) {
+                Rectangle().fill(.quaternary).frame(height: 1)
+                Text("or enter theirs").font(.caption).foregroundStyle(.secondary).fixedSize()
+                Rectangle().fill(.quaternary).frame(height: 1)
+            }
+            .frame(maxWidth: 300)
+
+            HStack(spacing: 8) {
+                TextField("Friend code", text: $code)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.body, design: .monospaced))
+                    .frame(maxWidth: 140)
+                    .onSubmit(add)
+                Button("Add", action: add)
+                    .disabled(!hasName || code.isEmpty || friends.isWorking)
+            }
+
+            if friends.isWorking {
+                ProgressView().controlSize(.small)
+            }
+
+            Button(myCode == nil ? "Cancel" : "Done", action: onDone)
+                .keyboardShortcut(.cancelAction)
+        }
+        .padding(.vertical, 28)
+        .padding(.horizontal, 20)
+        .frame(maxWidth: .infinity)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.quinary))
+        .onAppear { name = defaultName(friends) }
+    }
+
+    private func add() {
+        guard hasName, !code.isEmpty else { return }
+        Task {
+            guard await friends.addFriend(code: code, name: name) else { return }
+            friends.select(nil)
+            onDone()
+        }
+    }
+
+    private func copy(_ code: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(Friends.display(code: code), forType: .string)
+        copied = true
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            copied = false
+        }
     }
 }

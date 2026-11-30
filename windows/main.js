@@ -1,6 +1,6 @@
 // The native shell: one window, a menu, and the data file. Everything you see is
 // rendered by src/ — this side only touches the disk and the OS.
-const { app, BrowserWindow, Menu, ipcMain, dialog, shell, nativeTheme, clipboard } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, dialog, shell, nativeTheme, clipboard, powerMonitor } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
@@ -37,6 +37,13 @@ function createWindow() {
   });
   win.loadFile(path.join(__dirname, 'src', 'index.html'));
   win.once('ready-to-show', () => win.show());
+  // Windows ending the session: shutting down, restarting or signing out.
+  win.on('session-end', powerOff);
+}
+
+/** The computer is going to sleep or shutting down: the page logs and stops a running timer. */
+function powerOff() {
+  if (win && !win.isDestroyed()) win.webContents.send('power:off');
 }
 
 function buildMenu() {
@@ -124,7 +131,7 @@ ipcMain.handle('friends:save', (_event, json) => {
 const RELEASES_PAGE = 'https://github.com/kravchenkonikolai05/timepie/releases/latest';
 const LATEST_RELEASE = 'https://api.github.com/repos/kravchenkonikolai05/timepie/releases/latest';
 
-// Only ever the leaderboard's own web page, or the latest release.
+// Only ever a group's own web page, or the latest release.
 ipcMain.handle('open:page', (_event, url) => {
   if (url.startsWith('https://timepie-friends.timepie.workers.dev/') || url === RELEASES_PAGE) shell.openExternal(url);
 });
@@ -173,7 +180,9 @@ ipcMain.handle('menu:context', (event, items) => {
     let chosen = null;
     const menu = Menu.buildFromTemplate(
       items.map((item) =>
-        item === '-' ? { type: 'separator' } : { label: item.label, click: () => { chosen = item.id; resolve(chosen); } }
+        item === '-' ? { type: 'separator' } : {
+          label: item.label, enabled: item.enabled ?? true, click: () => { chosen = item.id; resolve(chosen); },
+        }
       )
     );
     // On some platforms the click lands just after the menu closes.
@@ -184,6 +193,8 @@ ipcMain.handle('menu:context', (event, items) => {
 app.whenReady().then(() => {
   buildMenu();
   createWindow();
+  powerMonitor.on('suspend', powerOff);
+  powerMonitor.on('shutdown', powerOff);
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });

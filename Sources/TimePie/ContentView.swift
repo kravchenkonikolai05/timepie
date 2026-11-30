@@ -11,7 +11,7 @@ struct ContentView: View {
     /// Today, kept up to date so a window left open overnight moves on with the date.
     @State private var today = WeekMath.startOfDay(Date())
     @State private var hoveredID: UUID?
-    /// The group's leaderboard in place of your own chart and rows.
+    /// Your friends' weeks in place of your own chart and rows.
     /// TIMEPIE_SHOW_FRIENDS opens on it, for a test run.
     @State private var showingFriends = ProcessInfo.processInfo.environment["TIMEPIE_SHOW_FRIENDS"] != nil
     /// The log of what's been added this week, dropped down from the toolbar.
@@ -21,9 +21,6 @@ struct ContentView: View {
     /// TIMEPIE_SHOW_STATS opens on it, for a test run.
     @State private var showingStats = ProcessInfo.processInfo.environment["TIMEPIE_SHOW_STATS"] != nil
     @State private var stats = StatsSelection()
-    /// The board everyone can join, for the week on screen.
-    /// TIMEPIE_SHOW_GLOBAL opens on it, for a test run.
-    @State private var showingGlobal = ProcessInfo.processInfo.environment["TIMEPIE_SHOW_GLOBAL"] != nil
     /// Preferences. TIMEPIE_SHOW_SETTINGS opens on it, for a test run.
     @State private var showingSettings = ProcessInfo.processInfo.environment["TIMEPIE_SHOW_SETTINGS"] != nil
     @AppStorage(Settings.showDayAverage) private var showDayAverage = false
@@ -131,8 +128,6 @@ struct ContentView: View {
                     SettingsView(week: viewedWeek)
                 } else if showingStats {
                     StatsView(selection: $stats)
-                } else if showingGlobal {
-                    GlobalView(week: viewedWeek)
                 } else if showingFriends {
                     FriendsView(week: viewedWeek)
                 } else {
@@ -160,7 +155,13 @@ struct ContentView: View {
                     .padding([.horizontal, .bottom], 12)
                     .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
-                if !showingFriends && !showingStats && !showingGlobal && !showingSettings {
+                // A group's code and settings, kept out of the way like History.
+                if showingFriends, let group = friends.current {
+                    GroupPanel(group: group)
+                        .id(group.code)
+                        .padding([.horizontal, .bottom], 12)
+                }
+                if !showingFriends && !showingStats && !showingSettings {
                     HistoryStrip(
                         weeks: historyThumbs(),
                         selectedWeekStart: viewedWeek,
@@ -175,13 +176,15 @@ struct ContentView: View {
         .navigationTitle(showingStats ? stats.title : WeekMath.weekLabel(for: viewedWeek))
         .toolbar { weekToolbar }
         // The pages that take the week's place take turns.
-        .modifier(PagesTakeTurns(pages: [$showingStats, $showingFriends, $showingGlobal, $showingSettings]))
+        .modifier(PagesTakeTurns(pages: [$showingStats, $showingFriends, $showingSettings]))
         // Every change goes out to the group, if you're in one.
         .onAppear { friends.storeChanged(store, after: 0, force: true) }
         .onChange(of: store.revision) { friends.storeChanged(store) }
         // So does a running timer, renamed or recoloured along with its activity.
         .onChange(of: sharedTimer) { friends.setTimer(sharedTimer) }
-        // The leaderboard keeps itself current while it's on screen.
+        // A timer still running from before a relaunch goes out too, not only a new one.
+        .onAppear { friends.setTimer(sharedTimer) }
+        // The friends page keeps itself current while it's on screen.
         .task(id: showingFriends) {
             guard showingFriends else { return }
             while !Task.isCancelled {
@@ -191,6 +194,8 @@ struct ContentView: View {
             }
         }
         .onChange(of: running) { RunningTimer.persist(running) }
+        // Already logged: the Mac went to sleep or shut down.
+        .onReceive(NotificationCenter.default.publisher(for: .timerStoppedForPowerOff)) { _ in running = nil }
         // A remembered timer whose activity has since gone is dropped, not resumed.
         .onAppear {
             if let id = running?.activityID, !store.activities.contains(where: { $0.id == id }) {
@@ -213,8 +218,8 @@ struct ContentView: View {
         .onAppear { rootFocused = true }
         // Escape leaves whichever page is open and goes back to the week.
         .onKeyPress(.escape) {
-            guard showingStats || showingFriends || showingGlobal || showingSettings else { return .ignored }
-            showingStats = false; showingFriends = false; showingGlobal = false; showingSettings = false
+            guard showingStats || showingFriends || showingSettings else { return .ignored }
+            showingStats = false; showingFriends = false; showingSettings = false
             return .handled
         }
         .onKeyPress(.leftArrow) {
@@ -256,7 +261,7 @@ struct ContentView: View {
                 Label("Menu", systemImage: "line.3.horizontal")
             }
             .menuIndicator(.hidden)
-            .help("Stats, log, friends, leaderboard and settings")
+            .help("Stats, log, friends and settings")
             .popover(isPresented: $showingLog, arrowEdge: .bottom) {
                 LogView(weekStart: viewedWeek)
             }
@@ -273,9 +278,6 @@ struct ContentView: View {
         }
         Toggle(isOn: $showingFriends) {
             Label("Friends", systemImage: "person.2")
-        }
-        Toggle(isOn: $showingGlobal) {
-            Label("Leaderboard", systemImage: "trophy")
         }
         Divider()
         Toggle(isOn: $showingSettings) {
@@ -512,6 +514,17 @@ struct ContentView: View {
         guard let timer = running else { return }
         running = nil
         store.logSession(timer.activityID, from: timer.startedAt, to: Date())
+    }
+
+    /// Logs and stops the remembered timer when the Mac sleeps or shuts down, with the
+    /// window open or not. An open window hears of it and lets its timer go.
+    static func stopTimerForPowerOff(in store: Store) {
+        guard let timer = RunningTimer.restore() else { return }
+        RunningTimer.persist(nil)
+        if store.activities.contains(where: { $0.id == timer.activityID }) {
+            store.logSession(timer.activityID, from: timer.startedAt, to: Date())
+        }
+        NotificationCenter.default.post(name: .timerStoppedForPowerOff, object: nil)
     }
 
     /// The running timer as the group sees it.

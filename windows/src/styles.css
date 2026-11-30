@@ -406,7 +406,6 @@ button { font: inherit; color: inherit; cursor: default; }
 .breakdown-row .num { color: var(--secondary); }
 .hidden-name { color: var(--muted); font-style: italic; }
 
-.group-picker { display: flex; align-items: center; gap: 8px; }
 .segmented { display: flex; padding: 2px; gap: 2px; border-radius: 7px; background: var(--hover); min-width: 0; }
 .segmented button {
   border: 0; border-radius: 5px; background: transparent; padding: 3px 12px; font-size: 12px;
@@ -414,7 +413,37 @@ button { font: inherit; color: inherit; cursor: default; }
 }
 .segmented button:hover:not(.on) { background: var(--hover); }
 .segmented button.on { background: var(--selected); color: var(--accent); font-weight: 600; }
-.group-select { width: auto; max-width: 220px; }
+
+/* All, then your groups, in the order you drag them into. */
+.tabs-row { display: flex; align-items: center; gap: 8px; }
+.tabs { display: flex; gap: 6px; overflow-x: auto; min-width: 0; padding: 2px 0; scrollbar-width: none; }
+.tab {
+  border: 0; border-radius: 999px; background: var(--hover); padding: 4px 12px; font-size: 13px;
+  white-space: nowrap; max-width: 160px; overflow: hidden; text-overflow: ellipsis; color: var(--primary);
+}
+.tab:hover:not(.on) { filter: brightness(1.1); }
+.tab.on { background: var(--accent); color: white; font-weight: 600; }
+.tab { transition: transform 0.15s ease, box-shadow 0.15s ease; }
+.tab.lifted { transform: scale(1.06); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3); }
+.add-menu { position: relative; }
+.add-menu > .btn.icon { font-size: 16px; }
+.add-menu-list {
+  position: absolute; top: calc(100% + 4px); right: 0; z-index: 16; min-width: 190px; padding: 4px;
+  background: var(--popover-bg); border: 1px solid var(--divider); border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22); display: flex; flex-direction: column;
+}
+.add-menu-list button {
+  padding: 6px 10px; border: 0; border-radius: 5px; background: none; text-align: left; color: var(--primary);
+}
+.add-menu-list button:hover { background: var(--hover); }
+.menu-divider { height: 1px; background: var(--divider); margin: 4px 6px; }
+.menu-heading { padding: 4px 10px 2px; font-size: 11px; color: var(--muted); }
+.menu-note { padding: 4px 10px 6px; font-size: 12px; color: var(--secondary); max-width: 220px; }
+.group-panel-body { padding: 4px 16px 14px; display: flex; flex-direction: column; gap: 12px; }
+.invite { padding: 10px 12px; display: flex; align-items: center; gap: 10px; }
+.invite-icon { color: var(--accent); font-size: 15px; }
+.my-code { align-items: center; }
+.my-code .code { font: 600 20px ui-monospace, Consolas, monospace; user-select: text; }
 
 .group-card { padding: 14px; display: flex; flex-direction: column; gap: 12px; }
 .group-head { display: flex; align-items: center; gap: 8px; }
@@ -489,18 +518,6 @@ button { font: inherit; color: inherit; cursor: default; }
 .stats-row .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stats-row .percent { color: var(--muted); }
 .stats-row .amount { min-width: 64px; text-align: right; }
-
-/* The global board */
-
-.global-line.mine { background: color-mix(in srgb, var(--accent) 14%, transparent); }
-.global-gap { text-align: center; color: var(--muted); padding: 0 0 2px; }
-.global-count { text-align: center; margin-top: -6px; }
-.global-notice {
-  max-width: 380px; text-align: left; display: flex; flex-direction: column; gap: 6px;
-  padding: 12px 14px; border-radius: 10px; background: var(--hover); color: var(--primary);
-}
-.global-notice-title { font-weight: 600; }
-.global-notice-never { color: var(--secondary); margin-top: 2px; }
 
 /* The pages live in one ☰ menu, whatever the window's width. */
 .pages-menu { position: relative; }

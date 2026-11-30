@@ -1,16 +1,16 @@
 import Foundation
 import Observation
 
-/// Comparing weeks with groups of friends, and with everyone on the global board.
+/// Comparing weeks with your friends, all of them at once, and in groups.
 ///
-/// Nothing leaves the computer until you start or join a group. From then on, every
-/// change pushes a summary of your last twelve weeks to each group you're in — a total
-/// and the slices, with the activity names left out if you'd rather — and never the
-/// entries themselves. The global board, once joined, gets only the weekly totals. The server replaces your summary whole on each push, so it
-/// can't drift from here.
+/// Nothing leaves the computer until you add a friend or start or join a group. From then
+/// on, every change pushes a summary of your last twelve weeks to your friends and to each
+/// group you're in — a total and the slices, with the activity names left out if you'd
+/// rather — and never the entries themselves. The server replaces your summary whole on
+/// each push, so it can't drift from here.
 ///
-/// Which groups you're in, and for each the id and secret token that let only this app
-/// change your row, sit beside the data file in friends.json.
+/// Who you are to your friends, which groups you're in, and for each the id and secret
+/// token that let only this app change your row, sit beside the data file in friends.json.
 @MainActor
 @Observable
 final class Friends {
@@ -34,11 +34,38 @@ final class Friends {
         }
     }
 
-    /// friends.json. Before there could be several groups it held one Membership alone.
+    /// You, the same to all your friends and groups. Made the first time you add a friend
+    /// or enter a group, or on the first launch of 2.9.0 if you were in groups already.
+    struct Person: Codable, Equatable {
+        var id: UUID
+        var token: String
+        var name: String
+        /// Keeps your activity names from your friends. Groups have their own setting.
+        var hideNames: Bool = false
+        /// Whether everyone you shared a group with has been made a friend. Done once,
+        /// when 2.9.0 first runs; from then on friends and groups are separate.
+        var connected: Bool = true
+    }
+
+    /// A friend asking you into one of their groups.
+    struct Invite: Decodable, Equatable, Identifiable {
+        var code: String
+        var name: String?
+        var from: String?
+
+        var id: String { code }
+        var title: String {
+            let trimmed = name?.trimmingCharacters(in: .whitespaces) ?? ""
+            return trimmed.isEmpty ? Friends.display(code: code) : trimmed
+        }
+    }
+
+    /// friends.json. Before there could be several groups it held one Membership alone,
+    /// and before 2.9.0 it had no `me`.
     private struct SavedFile: Codable {
         var groups: [Membership]
         var selected: String?
-        var global: GlobalMembership?
+        var me: Person?
     }
 
     struct SliceSummary: Codable, Equatable {
@@ -57,6 +84,9 @@ final class Friends {
 
     struct Member: Codable, Identifiable, Equatable {
         var id: String
+        /// The person behind a group's row. Nil for apps from before 2.9.0, and for a friend,
+        /// whose `id` is already their person id.
+        var person: String?
         var name: String
         var weeks: [WeekSummary]
         var live: Live?
@@ -88,9 +118,14 @@ final class Friends {
     /// it hasn't heard from in a while, so a timer that dies with its app doesn't linger.
     private static let liveHeartbeat: Swift.Duration = .seconds(60)
 
+    /// In the order of the tabs, which you can change.
     private(set) var groups: [Membership] = []
-    /// The group on screen.
+    /// The group on screen. Nil for All, everyone you're friends with.
     private(set) var selectedCode: String?
+    private(set) var me: Person?
+    /// Your friends' weeks, as the server last said.
+    private(set) var friendList: [Member] = []
+    private(set) var invites: [Invite] = []
     private var membersByGroup: [String: [Member]] = [:]
     /// The last thing that went wrong, worded for the person reading it.
     private(set) var problem: String?
@@ -109,14 +144,9 @@ final class Friends {
     private var namePending: Set<String> = []
     private var liveTask: Task<Void, Never>?
 
-    /// You on the global board, once you've joined it.
-    private(set) var global: GlobalMembership?
-    /// Weeks of the global board as the server last sent them, by their Monday.
-    private var globalBoards: [String: GlobalBoard] = [:]
-    /// The week the board is open on, fetched again after each push.
-    private var globalWeek: String?
-    /// Stands in for a group code in `pushPending`. Codes are upper case, so it can't clash.
-    private static let globalKey = "global"
+    /// Stands in for a group code in `pushPending`: what your friends see. Codes are upper
+    /// case, so it can't clash.
+    private static let meKey = "me"
 
     init(fileURL: URL? = nil) {
         self.fileURL = fileURL ?? Store.defaultFileURL()
@@ -125,13 +155,20 @@ final class Friends {
         if let data = try? Data(contentsOf: self.fileURL) {
             if let saved = try? JSONDecoder().decode(SavedFile.self, from: data) {
                 groups = saved.groups
-                selectedCode = saved.selected
-                global = saved.global
+                me = saved.me
+                // Coming from before 2.9.0, open on All, where everyone now is.
+                selectedCode = saved.me == nil ? nil : saved.selected
             } else if let one = try? JSONDecoder().decode(Membership.self, from: data) {
                 groups = [one]
             }
         }
-        if current == nil { selectedCode = groups.first?.code }
+        if current == nil { selectedCode = nil }
+        // In groups from before 2.9.0: become a person, and friends with everyone in them.
+        // The global board, if you were on it, is gone with this file's old shape.
+        if me == nil, let latest = groups.last {
+            me = Person(id: UUID(), token: Friends.makeToken(), name: latest.name, connected: false)
+            save()
+        }
     }
 
     var current: Membership? {
@@ -152,12 +189,116 @@ final class Friends {
         current.map { Friends.server.appendingPathComponent("g/\($0.code)") }
     }
 
-    func select(_ code: String) {
-        guard code != selectedCode, groups.contains(where: { $0.code == code }) else { return }
+    /// Nil for All.
+    func select(_ code: String?) {
+        guard code != selectedCode, code == nil || groups.contains(where: { $0.code == code }) else { return }
         selectedCode = code
         problem = nil
         save()
         Task { await refresh() }
+    }
+
+    /// Moves a group's tab to where another one is, or to the end.
+    func move(group code: String, to target: String?) {
+        guard code != target, let from = groups.firstIndex(where: { $0.code == code }) else { return }
+        let group = groups.remove(at: from)
+        let to = target.flatMap { t in groups.firstIndex { $0.code == t } } ?? groups.endIndex
+        // Dropped on a tab further right, it goes after that tab.
+        groups.insert(group, at: to >= from && to < groups.endIndex ? to + 1 : to)
+        save()
+    }
+
+    // MARK: - You and your friends
+
+    /// Makes you a person for your friends, if you aren't one yet.
+    private func becomeMe(name: String) {
+        guard me == nil else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        me = Person(id: UUID(), token: Friends.makeToken(), name: trimmed.isEmpty ? "Me" : trimmed)
+        save()
+        // The groups you're in learn who you are on their next push.
+        schedulePush(to: [Friends.meKey] + groups.map(\.code), after: 0)
+    }
+
+    /// A code for a friend to enter, good for a week. A new one replaces the last.
+    func makeFriendCode(name: String) async -> String? {
+        var code: String?
+        await run {
+            self.becomeMe(name: name)
+            try await self.pushMe()
+            let made: [String: String] = try await self.meRequest("POST", "codes")
+            code = made["code"]
+        }
+        return code
+    }
+
+    /// True once you're friends.
+    @discardableResult
+    func addFriend(code raw: String, name: String) async -> Bool {
+        let code = raw.uppercased().filter { $0.isLetter || $0.isNumber }
+        guard code.count == 6 else {
+            problem = "A friend code is six letters and numbers, like ABC-DEF."
+            return false
+        }
+        return await run {
+            self.becomeMe(name: name)
+            try await self.pushMe()
+            let _: Ignored = try await self.meRequest("POST", "friends", body: ["code": code])
+            try await self.fetchFriends()
+        }
+    }
+
+    func removeFriend(_ id: String) async {
+        await run {
+            let _: Ignored = try await self.meRequest("DELETE", "friends/\(id)")
+            self.friendList.removeAll { $0.id == id }
+        }
+    }
+
+    func setMyName(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        guard var changed = me, !trimmed.isEmpty, trimmed != changed.name else { return }
+        changed.name = trimmed
+        me = changed
+        save()
+        schedulePush(to: [Friends.meKey], after: 0)
+    }
+
+    func setMyHideNames(_ hide: Bool) {
+        guard var changed = me, changed.hideNames != hide else { return }
+        changed.hideNames = hide
+        me = changed
+        save()
+        schedulePush(to: [Friends.meKey], after: 0)
+        if myTimer != nil { Task { await sendLive(to: [Friends.meKey]) } }
+    }
+
+    /// Your friends who aren't in the group yet.
+    func invitable(to code: String) -> [Member] {
+        let inside = Set((membersByGroup[code] ?? []).compactMap(\.person))
+        return friendList.filter { !inside.contains($0.id) }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    /// True once the invite is on its way to them.
+    @discardableResult
+    func invite(_ friend: String, to code: String) async -> Bool {
+        await run {
+            let _: Ignored = try await self.meRequest("POST", "invites", body: ["group": code, "to": friend])
+        }
+    }
+
+    /// True once you're in the group.
+    @discardableResult
+    func accept(_ invite: Invite) async -> Bool {
+        let joined = await join(code: invite.code, name: me?.name ?? groups.last?.name ?? "")
+        if joined { invites.removeAll { $0.code == invite.code } }
+        return joined
+    }
+
+    func decline(_ invite: Invite) async {
+        invites.removeAll { $0.code == invite.code }
+        _ = try? await meRequest("DELETE", "invites/\(invite.code)") as Ignored
     }
 
     // MARK: - Joining and leaving
@@ -193,6 +334,8 @@ final class Friends {
     }
 
     private func enter(code: String, name: String) async throws {
+        becomeMe(name: name)
+        try await pushMe()
         groups.append(Membership(code: code, memberID: UUID(), token: Friends.makeToken(),
                                  name: name.trimmingCharacters(in: .whitespaces)))
         selectedCode = code
@@ -251,7 +394,7 @@ final class Friends {
         membersByGroup[code] = nil
         pushPending.remove(code)
         namePending.remove(code)
-        if selectedCode == code { selectedCode = groups.first?.code }
+        if selectedCode == code { selectedCode = nil }
         save()
     }
 
@@ -264,7 +407,7 @@ final class Friends {
         // Reordering or folding a folder changes nothing anyone else can see.
         guard force || summaries != mine else { return }
         mine = summaries
-        schedulePush(to: groups.map(\.code) + (global == nil ? [] : [Friends.globalKey]), after: delay)
+        schedulePush(to: groups.map(\.code) + (me == nil ? [] : [Friends.meKey]), after: delay)
     }
 
     private func schedulePush(to codes: [String], after delay: Double) {
@@ -290,7 +433,7 @@ final class Friends {
         liveTask = Task {
             await previous?.value
             while !Task.isCancelled {
-                await sendLive(to: groups.map(\.code))
+                await sendLive(to: [Friends.meKey] + groups.map(\.code))
                 guard myTimer != nil else { return }
                 try? await Task.sleep(for: Friends.liveHeartbeat)
             }
@@ -299,6 +442,15 @@ final class Friends {
 
     private func sendLive(to codes: [String]) async {
         for code in codes {
+            if code == Friends.meKey {
+                guard let me else { continue }
+                let live = myTimer.map {
+                    Live(name: me.hideNames ? nil : $0.name, colorSlot: Palette.shared(slot: $0.colorSlot),
+                         seconds: max(0, Int(Date().timeIntervalSince($0.startedAt))))
+                }
+                _ = try? await meRequest("PUT", "live", body: LiveBody(live: live)) as Ignored
+                continue
+            }
             guard let group = groups.first(where: { $0.code == code }) else { continue }
             let live = myTimer.map {
                 Live(name: group.hideNames ? nil : $0.name, colorSlot: Palette.shared(slot: $0.colorSlot),
@@ -310,10 +462,10 @@ final class Friends {
         }
     }
 
-    /// Fetches every group's weeks and name, the one on screen first, and sends anything
-    /// an earlier attempt didn't get through.
+    /// Fetches your friends and every group's weeks and name, the one on screen first, and
+    /// sends anything an earlier attempt didn't get through.
     func refresh() async {
-        guard let current else { return }
+        guard me != nil || !groups.isEmpty else { return }
         await run {
             // One unreachable group shouldn't keep the others stale.
             var firstProblem: Error?
@@ -321,10 +473,13 @@ final class Friends {
                 do { try await work() } catch { firstProblem = firstProblem ?? error }
             }
             await attempt { try await self.pushPendingGroups() }
-            let others = self.groups.map(\.code).filter { $0 != current.code }
-            for code in [current.code] + others {
+            await attempt { try await self.connectGroupmates() }
+            if self.selectedCode == nil { await attempt { try await self.fetchFriends() } }
+            let current = self.selectedCode.map { [$0] } ?? []
+            for code in current + self.groups.map(\.code).filter({ $0 != self.selectedCode }) {
                 await attempt { try await self.fetch(code) }
             }
+            if self.selectedCode != nil { await attempt { try await self.fetchFriends() } }
             // After fetching, so a name from 1.4.0 found just now goes up straight away.
             await attempt { try await self.sendPendingNames() }
             if let firstProblem { throw firstProblem }
@@ -334,14 +489,16 @@ final class Friends {
     /// Tries every group still owed a push, then reports the first thing that failed.
     private func pushPendingGroups() async throws {
         var firstProblem: Error?
-        for code in pushPending.sorted() {
+        // You first, so the groups' rows can say who you are.
+        let codes = pushPending.sorted { a, b in a == Friends.meKey || (b != Friends.meKey && a < b) }
+        for code in codes {
             do { try await push(code) } catch { firstProblem = firstProblem ?? error }
         }
         if let firstProblem { throw firstProblem }
     }
 
     private func push(_ code: String) async throws {
-        if code == Friends.globalKey { return try await pushGlobal() }
+        if code == Friends.meKey { return try await pushMe() }
         guard let group = groups.first(where: { $0.code == code }) else {
             pushPending.remove(code)
             return
@@ -351,7 +508,9 @@ final class Friends {
         do {
             let _: Ignored = try await request(
                 "PUT", "api/groups/\(code)/members/\(group.memberID.uuidString)",
-                body: PushBody(name: group.name, weeks: weeks), token: group.token)
+                body: PushBody(name: group.name, weeks: weeks, person: me?.id.uuidString,
+                               personToken: me?.token),
+                token: group.token)
         } catch let problem as Problem where problem.status == 404 {
             forget(code)
             throw Problem("\(group.title) no longer exists.")
@@ -410,24 +569,111 @@ final class Friends {
         }
     }
 
+    private func pushMe() async throws {
+        guard let me else {
+            pushPending.remove(Friends.meKey)
+            return
+        }
+        pushPending.insert(Friends.meKey)
+        let weeks = me.hideNames ? Friends.hidingNames(mine) : mine
+        let _: Ignored = try await meRequest("PUT", nil, body: PushBody(name: me.name, weeks: weeks))
+        pushPending.remove(Friends.meKey)
+    }
+
+    private func fetchFriends() async throws {
+        guard me != nil else { return }
+        let response: FriendsResponse = try await meRequest("GET", "friends")
+        friendList = Friends.startingTimers(response.friends)
+        invites = response.invites
+    }
+
+    /// The once-only move from 2.8: everyone you share a group with becomes a friend.
+    /// The groups must know who you are first, so they're pushed before.
+    private func connectGroupmates() async throws {
+        guard var changed = me, !changed.connected else { return }
+        try await pushMe()
+        for group in groups { try await push(group.code) }
+        let _: Ignored = try await meRequest("POST", "connect")
+        changed.connected = true
+        me = changed
+        save()
+    }
+
+    /// Running timers count up from when they started on this computer's clock, so the
+    /// clocks never have to agree.
+    private static func startingTimers(_ members: [Member]) -> [Member] {
+        let now = Date()
+        return members.map { member in
+            var member = member
+            if let seconds = member.live?.seconds {
+                member.live?.startedAt = now.addingTimeInterval(-Double(seconds))
+            }
+            return member
+        }
+    }
+
     /// Everyone in the group on screen for one week, highest total first. Your own row
     /// uses what's on this computer, and is there even before the first push lands.
     func standings(week: Date) -> [Standing] {
         let key = DayStamp.string(from: WeekMath.weekStart(for: week))
-        let me = current?.memberID.uuidString
-        var rows = members.filter { $0.id != me }.map {
+        let mine = current?.memberID.uuidString
+        var rows = members.filter { $0.id != mine }.map {
             Standing(id: $0.id, name: $0.name, isMe: false,
                      week: $0.weeks.first { $0.week == key }, live: $0.live)
         }
         if let group = current {
-            let weeks = group.hideNames ? Friends.hidingNames(mine) : mine
-            let live = myTimer.map {
-                Live(name: group.hideNames ? nil : $0.name, colorSlot: Palette.shared(slot: $0.colorSlot),
-                     seconds: 0, startedAt: $0.startedAt)
-            }
-            rows.append(Standing(id: group.memberID.uuidString, name: group.name, isMe: true,
-                                 week: weeks.first { $0.week == key }, live: live))
+            rows.append(myStanding(name: group.name, hideNames: group.hideNames, id: group.memberID, week: key))
         }
+        return Friends.ranked(rows)
+    }
+
+    /// All your friends for one week, highest total first, and you.
+    ///
+    /// People in your groups whose app is from before 2.9.0 have no person id, so they can't
+    /// be friends yet. They're here too, until they update. Someone in two groups is in each
+    /// as a different row; the same weeks to the minute tell it's one person.
+    func everyone(week: Date) -> [Standing] {
+        let key = DayStamp.string(from: WeekMath.weekStart(for: week))
+        var rows = friendList.map {
+            Standing(id: $0.id, name: $0.name, isMe: false,
+                     week: $0.weeks.first { $0.week == key }, live: $0.live, isFriend: true)
+        }
+        let myRows = Set(groups.map(\.memberID.uuidString))
+        var seen = Set<String>()
+        for group in groups {
+            for member in membersByGroup[group.code] ?? []
+            where member.person == nil && !myRows.contains(member.id) && seen.insert(Friends.fingerprint(member)).inserted {
+                rows.append(Standing(id: member.id, name: member.name, isMe: false,
+                                     week: member.weeks.first { $0.week == key }, live: member.live,
+                                     group: group.title))
+            }
+        }
+        if let me {
+            rows.append(myStanding(name: me.name, hideNames: me.hideNames, id: me.id, week: key))
+        }
+        return Friends.ranked(rows)
+    }
+
+    /// The same person in two groups: their weeks, totals and slices to the minute. Names
+    /// can differ from group to group, so they only count with nothing logged.
+    private static func fingerprint(_ member: Member) -> String {
+        guard !member.weeks.isEmpty else { return "name:" + member.name.lowercased() }
+        return member.weeks.map { week in
+            "\(week.week)=\(week.total):" + week.slices.map { "\($0.minutes)" }.sorted().joined(separator: ",")
+        }.sorted().joined(separator: ";")
+    }
+
+    private func myStanding(name: String, hideNames: Bool, id: UUID, week key: String) -> Standing {
+        let weeks = hideNames ? Friends.hidingNames(mine) : mine
+        let live = myTimer.map {
+            Live(name: hideNames ? nil : $0.name, colorSlot: Palette.shared(slot: $0.colorSlot),
+                 seconds: 0, startedAt: $0.startedAt)
+        }
+        return Standing(id: id.uuidString, name: name, isMe: true, week: weeks.first { $0.week == key }, live: live)
+    }
+
+    private static func ranked(_ rows: [Standing]) -> [Standing] {
+        var rows = rows
         rows.sort {
             $0.total != $1.total ? $0.total > $1.total
                 : $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
@@ -447,6 +693,10 @@ final class Friends {
         let isMe: Bool
         let week: WeekSummary?
         let live: Live?
+        /// On All: a friend you can remove, rather than someone from a group.
+        var isFriend = false
+        /// On All: the group someone not yet a friend is from.
+        var group: String?
         var place: Int?
 
         var total: Int { week?.total ?? 0 }
@@ -459,115 +709,6 @@ final class Friends {
                       name: s.name ?? "Hidden", minutes: s.minutes, colorSlot: s.colorSlot)
             }
         }
-    }
-
-    // MARK: - The global board
-
-    /// You on the board everyone can join. It holds your name and each week's total, and
-    /// nothing else: no activities, no entries, no timer.
-    struct GlobalMembership: Codable, Equatable {
-        var memberID: UUID
-        var token: String
-        var name: String
-    }
-
-    /// One week of the global board.
-    struct GlobalBoard: Decodable, Equatable {
-        struct Row: Decodable, Equatable, Identifiable {
-            var id: String
-            var name: String
-            var total: Int
-            /// Equal totals share a place.
-            var place: Int
-        }
-
-        struct Place: Decodable, Equatable {
-            var total: Int
-            var place: Int
-        }
-
-        /// How many people logged time that week.
-        var count: Int
-        /// The first hundred or so, highest first.
-        var top: [Row]
-        /// Where you stand, even below the top. Nil with nothing logged.
-        var me: Place?
-    }
-
-    func globalBoard(week: Date) -> GlobalBoard? {
-        globalBoards[DayStamp.string(from: WeekMath.weekStart(for: week))]
-    }
-
-    /// True once you're on the board.
-    @discardableResult
-    func joinGlobal(name: String) async -> Bool {
-        await run {
-            self.global = GlobalMembership(memberID: UUID(), token: Friends.makeToken(),
-                                           name: name.trimmingCharacters(in: .whitespaces))
-            self.save()
-            try await self.pushGlobal()
-        }
-    }
-
-    /// Takes your weeks off the board. Even if the server can't be reached, this app stops sending.
-    func leaveGlobal() async {
-        guard let global else { return }
-        _ = try? await request("DELETE", "api/global/members/\(global.memberID.uuidString)",
-                               token: global.token) as Ignored
-        self.global = nil
-        globalBoards = [:]
-        pushPending.remove(Friends.globalKey)
-        save()
-        problem = nil
-    }
-
-    func renameGlobal(to name: String) {
-        let trimmed = name.trimmingCharacters(in: .whitespaces)
-        guard var changed = global, !trimmed.isEmpty, trimmed != changed.name else { return }
-        changed.name = trimmed
-        global = changed
-        save()
-        schedulePush(to: [Friends.globalKey], after: 0)
-    }
-
-    /// Fetches one week of the board, sending anything still owed first.
-    func refreshGlobal(week: Date) async {
-        let key = DayStamp.string(from: WeekMath.weekStart(for: week))
-        globalWeek = key
-        await run {
-            if self.pushPending.contains(Friends.globalKey) { try await self.pushGlobal() }
-            try await self.fetchGlobal(key)
-        }
-    }
-
-    private func pushGlobal() async throws {
-        guard let global else {
-            pushPending.remove(Friends.globalKey)
-            return
-        }
-        pushPending.insert(Friends.globalKey)
-        let weeks = mine.map { GlobalWeek(week: $0.week, total: $0.total) }
-        let _: Ignored = try await request(
-            "PUT", "api/global/members/\(global.memberID.uuidString)",
-            body: GlobalPushBody(name: global.name, weeks: weeks), token: global.token)
-        pushPending.remove(Friends.globalKey)
-        // So your new total shows in your place straight away.
-        if let globalWeek { try await fetchGlobal(globalWeek) }
-    }
-
-    private func fetchGlobal(_ key: String) async throws {
-        let me = global.map { [URLQueryItem(name: "me", value: $0.memberID.uuidString)] } ?? []
-        globalBoards[key] = try await request("GET", "api/global/\(key)", query: me)
-    }
-
-    private struct GlobalWeek: Encodable {
-        var week: String
-        var total: Int
-    }
-
-    private struct GlobalPushBody: Encodable {
-        var name: String
-        var weeks: [GlobalWeek]
     }
 
     // MARK: - Summaries
@@ -601,10 +742,9 @@ final class Friends {
     // MARK: - Plumbing
 
     private func save() {
-        if groups.isEmpty && global == nil {
+        if groups.isEmpty && me == nil {
             try? FileManager.default.removeItem(at: fileURL)
-        } else if let data = try? JSONEncoder().encode(SavedFile(groups: groups, selected: selectedCode,
-                                                                    global: global)) {
+        } else if let data = try? JSONEncoder().encode(SavedFile(groups: groups, selected: selectedCode, me: me)) {
             try? data.write(to: fileURL, options: .atomic)
         }
     }
@@ -656,14 +796,30 @@ final class Friends {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
+    /// A request about you, with your token. A nil path is you yourself.
+    private func meRequest<T: Decodable>(_ method: String, _ path: String?,
+                                         body: (any Encodable)? = nil) async throws -> T {
+        guard let me else { throw Problem("Add a friend first.") }
+        let base = "api/people/\(me.id.uuidString)"
+        return try await request(method, path.map { "\(base)/\($0)" } ?? base, body: body, token: me.token)
+    }
+
     private struct GroupResponse: Decodable {
         var name: String?
         var members: [Member]
     }
 
+    private struct FriendsResponse: Decodable {
+        var friends: [Member]
+        var invites: [Invite]
+    }
+
     private struct PushBody: Encodable {
         var name: String
         var weeks: [WeekSummary]
+        /// Who you are, for groups to tell your friends. The token proves it.
+        var person: String?
+        var personToken: String?
     }
 
     private struct LiveBody: Encodable {

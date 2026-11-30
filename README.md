@@ -22,13 +22,19 @@ Your data stays on your own computer. Nothing is uploaded unless you join a frie
 
 ## Friends
 
-Click the **people button** at the top right to compare weeks with friends. One person clicks **Start a Group** and sends the six-character code (like `ABC-DEF`) to the others, who paste it in and click **Join**. No accounts or passwords.
+Click the **people button** (☰ menu → **Friends**) to compare weeks with friends. No accounts or passwords.
 
-The leaderboard ranks everyone by hours logged in the week you're viewing, and the arrows step through weeks as usual. Click a person to see their donut. **Open in Browser** shows the same leaderboard as a web page you can check from your phone.
+The **All** tab shows all your friends in one list, ranked by hours logged in the week you're viewing. The arrows step through weeks as usual. Click a person to see their donut. Right-click a friend to remove them, or right-click yourself to change your name.
 
-You can be in several groups at once. **Add Group** starts or joins another one, and the switcher at the top flips between them. Anyone in a group can give it a **Group name**, which everyone in it sees, on the web page too. Clear the name to show the code again. Your name and **Hide my activity names** are set per group, so you can share activity names with close friends and only the coloured slices elsewhere.
+To add a friend, click **+** → **Add a Friend**. Click **Make My Friend Code** and send the six-character code (like `ABC-DEF`) to your friend, or enter the code they sent you. A code works once, for a week.
 
-What's shared: the group's name, your display name and, for each of the last 12 weeks, your total and the hours per activity. Your individual entries are never shared. **Leave Group** removes you from the leaderboard of the group on screen.
+Groups are for a team, a club or any other purpose. Click **+** → **Start or Join a Group** to start one or to join one with its code. Each group has its own tab after **All**. Drag a tab to change the order, or right-click it to move it left or right. In a group, **+** → **Invite to …** asks one of your friends in: their app shows the invite until they join or decline. The slim **Code** panel at the bottom of a group holds its code, its **Group name**, **Open in Browser** (the group as a web page for your phone) and **Leave Group**.
+
+Your name and **Hide my activity names** are set for your friends on **All**, and again for each group: right-click yourself to change your name, and find the hide setting in **Settings** for your friends and in the **Code** panel for a group. So you can share activity names with close friends and only the coloured slices elsewhere.
+
+What's shared: your display name and, for each of the last 12 weeks, your total and the hours per activity, and a running timer. Your individual entries are never shared. **Leave Group** removes you from the group on screen; your friends stay on **All**.
+
+Updating from 2.8 or older: everyone you were in a group with becomes a friend on **All**, once they update too. Until then they show on **All** with the name of their group.
 
 ## Building
 

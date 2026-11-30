@@ -6,7 +6,7 @@ enum Settings {
     static let showDayAverage = "showDayAverage"
 }
 
-/// The settings page, in place of the week like stats, friends and the leaderboard.
+/// The settings page, in place of the week like stats and friends.
 /// Inset grouped cards of rows, as in System Settings; new settings are new rows.
 struct SettingsView: View {
     /// The week the toolbar arrows are on; the palette preview shows it.
@@ -57,6 +57,30 @@ struct SettingsView: View {
                 .foregroundStyle(.secondary)
                 .padding(12)
                 .help("A new palette that starts as a copy of the one in use")
+            }
+
+            if let me = friends.me {
+                heading("Friends")
+                    .padding(.top, 14)
+                card {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Hide my activity names from friends")
+                            Text("Friends on All see your total and the coloured slices, not the names. Each group has its own setting, under Code.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                        Toggle("Hide my activity names from friends", isOn: Binding(
+                            get: { me.hideNames },
+                            set: { friends.setMyHideNames($0) }
+                        ))
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                    }
+                    .padding(12)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
