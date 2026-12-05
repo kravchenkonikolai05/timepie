@@ -749,7 +749,7 @@ export const Stats = {
 
 /** Preferences, kept on this computer. Each one is a key here and a row on the settings page. */
 export const Settings = {
-  defaults: { showDayAverage: false },
+  defaults: { showDayAverage: false, stopTimerOnSleep: true },
   load() {
     try { return { ...this.defaults, ...JSON.parse(localStorage.getItem('settings') || '{}') }; }
     catch { return { ...this.defaults }; }

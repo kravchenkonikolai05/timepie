@@ -4,6 +4,12 @@ import SwiftUI
 enum Settings {
     /// The week's average per day, small and grey under the total in the donut.
     static let showDayAverage = "showDayAverage"
+    /// Sleep or shutdown logs and stops the running timer. On unless turned off.
+    static let stopTimerOnSleep = "stopTimerOnSleep"
+
+    static var stopsTimerOnSleep: Bool {
+        UserDefaults.standard.object(forKey: stopTimerOnSleep) as? Bool ?? true
+    }
 }
 
 /// The settings page, in place of the week like stats and friends.
@@ -12,6 +18,7 @@ struct SettingsView: View {
     /// The week the toolbar arrows are on; the palette preview shows it.
     let week: Date
     @AppStorage(Settings.showDayAverage) private var showDayAverage = false
+    @AppStorage(Settings.stopTimerOnSleep) private var stopTimerOnSleep = true
     @Environment(Store.self) private var store
     @Environment(Friends.self) private var friends
     private var palettes = Palettes.shared
@@ -32,6 +39,19 @@ struct SettingsView: View {
                     Text("Show average per day")
                     Spacer()
                     Toggle("Show average per day", isOn: $showDayAverage)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                }
+                .padding(12)
+            }
+
+            heading("Timer")
+                .padding(.top, 14)
+            card {
+                HStack {
+                    Text("Stop the timer when the Mac sleeps")
+                    Spacer()
+                    Toggle("Stop the timer when the Mac sleeps", isOn: $stopTimerOnSleep)
                         .toggleStyle(.switch)
                         .labelsHidden()
                 }
@@ -64,13 +84,7 @@ struct SettingsView: View {
                     .padding(.top, 14)
                 card {
                     HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Hide my activity names from friends")
-                            Text("Friends on All see your total and the coloured slices, not the names. Each group has its own setting, under Code.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+                        Text("Hide my activity names from friends")
                         Spacer()
                         Toggle("Hide my activity names from friends", isOn: Binding(
                             get: { me.hideNames },

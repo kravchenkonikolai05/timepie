@@ -304,9 +304,9 @@ function App() {
   };
 
   // The computer going to sleep or shutting down stops the timer, so the time it's off
-  // doesn't count. What ran until then is logged.
+  // doesn't count. What ran until then is logged. A setting can turn this off.
   const stopTimerRef = useRef(stopTimer);
-  stopTimerRef.current = stopTimer;
+  stopTimerRef.current = () => { if (settings.stopTimerOnSleep) stopTimer(); };
   useEffect(() => api.onPowerOff(() => stopTimerRef.current()), []);
 
   const toggleTimer = (activity) => {
@@ -908,15 +908,19 @@ function SettingsView({ settings, onSet }) {
             onChange=${(e) => onSet('showDayAverage', e.currentTarget.checked)} />
         </label>
       </div>
+      <div class="settings-heading">Timer</div>
+      <div class="card group-card">
+        <label class="setting">
+          <span>Stop the timer when the computer sleeps</span>
+          <input type="checkbox" class="switch" checked=${settings.stopTimerOnSleep}
+            onChange=${(e) => onSet('stopTimerOnSleep', e.currentTarget.checked)} />
+        </label>
+      </div>
       ${friends.me && html`
       <div class="settings-heading">Friends</div>
       <div class="card group-card">
         <label class="setting">
-          <span>
-            <div>Hide my activity names from friends</div>
-            <div class="caption">Friends on All see your total and the coloured slices, not the names. Each group
-              has its own setting, under code.</div>
-          </span>
+          <span>Hide my activity names from friends</span>
           <input type="checkbox" class="switch" checked=${friends.me.hideNames}
             onChange=${(e) => friends.setMyHideNames(e.currentTarget.checked)} />
         </label>
