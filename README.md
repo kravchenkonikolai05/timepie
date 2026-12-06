@@ -21,9 +21,8 @@
 
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/timer-history.png" width="260" alt="A running timer and the history strip"><br><sub>Timer and history</sub></td>
-    <td align="center"><img src="docs/screenshots/stats.png" width="260" alt="Stats for a month"><br><sub>Stats</sub></td>
-    <td align="center"><img src="docs/screenshots/palette.png" width="260" alt="The week in another palette"><br><sub>Palettes</sub></td>
+    <td align="center"><img src="docs/screenshots/friends.png" width="300" alt="Friends ranked by hours this week, with one friend's donut open"><br><sub>Friends</sub></td>
+    <td align="center"><img src="docs/screenshots/stats.png" width="300" alt="Stats for a month"><br><sub>Stats</sub></td>
   </tr>
 </table>
 
