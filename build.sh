@@ -22,9 +22,9 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/TimePie"
 
-# Generated from Downloads/logo.png by iconutil; see the AppIcon.iconset folder.
-if [ -f AppIcon.icns ]; then
-  cp AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+# Generated from Downloads/logo.png by iconutil; see assets/AppIcon.iconset.
+if [ -f assets/AppIcon.icns ]; then
+  cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 else
   echo "  (no AppIcon.icns — app will use the default icon)"
 fi

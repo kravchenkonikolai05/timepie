@@ -2,7 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const iconset = path.join(__dirname, '..', '..', 'AppIcon.iconset');
+const iconset = path.join(__dirname, '..', '..', 'assets', 'AppIcon.iconset');
 const out = path.join(__dirname, '..', 'build');
 fs.mkdirSync(out, { recursive: true });
 
