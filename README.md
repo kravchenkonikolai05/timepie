@@ -19,12 +19,11 @@
   <img src="docs/screenshots/week.png" width="360" alt="The week as a donut, with one row per activity">
 </p>
 
-<table>
-  <tr>
-    <td align="center"><img src="docs/screenshots/friends.png" width="300" alt="Friends ranked by hours this week, with one friend's donut open"><br><sub>Friends</sub></td>
-    <td align="center"><img src="docs/screenshots/stats.png" width="300" alt="Stats for a month"><br><sub>Stats</sub></td>
-  </tr>
-</table>
+<p align="center">
+  <img src="docs/screenshots/friends.png" width="300" alt="Friends ranked by hours this week, with one friend's donut open">
+  &nbsp;&nbsp;
+  <img src="docs/screenshots/stats.png" width="300" alt="Stats for a month">
+</p>
 
 ## Download
 
