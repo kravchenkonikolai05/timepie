@@ -9,10 +9,10 @@
 </p>
 
 <p align="center">
-  <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/kravchenkonikolai05/timepie?label=download" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14+">
-  <img src="https://img.shields.io/badge/Windows-10%2B-0078D4?logo=windows" alt="Windows 10+">
-  <img src="https://img.shields.io/badge/Swift-SwiftUI-F05138?logo=swift&logoColor=white" alt="SwiftUI">
+  <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/kravchenkonikolai05/timepie?label=download&color=70cd4a" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/macOS-14%2B-344bb5?logo=apple&logoColor=white" alt="macOS 14+">
+  <img src="https://img.shields.io/badge/Windows-10%2B-4da6ff?logo=windows&logoColor=white" alt="Windows 10+">
+  <img src="https://img.shields.io/badge/Swift-SwiftUI-9085e9?logo=swift&logoColor=white" alt="SwiftUI">
 </p>
 
 <p align="center">
