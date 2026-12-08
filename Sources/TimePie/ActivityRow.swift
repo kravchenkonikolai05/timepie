@@ -155,6 +155,10 @@ struct ActivityRow: View {
                     .font(.system(size: 12))
                     .monospacedDigit()
                     .foregroundStyle(Ink.secondary)
+                    // Never wraps or squeezes: in a narrow window the name truncates instead.
+                    .lineLimit(1)
+                    .fixedSize()
+                    .layoutPriority(1)
             }
         }
         .padding(.leading, inFolder ? RowMetrics.folderIndent : 0)
