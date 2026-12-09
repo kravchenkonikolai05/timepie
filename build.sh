@@ -9,8 +9,8 @@ CONFIG="${1:-release}"
 APP="TimePie.app"
 PKG="TimePie-Mac.pkg"
 BUNDLE_ID="com.nikolaikravchenko.timepie"
-VERSION="3.0"
-BUILD="34"
+VERSION="3.0.1"
+BUILD="35"
 
 echo "› building ($CONFIG)…"
 swift build -c "$CONFIG"
@@ -22,7 +22,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/TimePie"
 
-# Generated from Downloads/logo.png by iconutil; see assets/AppIcon.iconset.
+# Made by scripts/make-mac-icon.py from assets/donut.png.
 if [ -f assets/AppIcon.icns ]; then
   cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 else

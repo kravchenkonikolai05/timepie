@@ -16,13 +16,13 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/week.png" width="360" alt="The week as a donut, with one row per activity">
+  <img src="docs/screenshots/wide.png" width="820" alt="The wide window: the week as a stripe, the activities, Stats, and the year map along the bottom">
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/friends.png" width="300" alt="Friends ranked by hours this week, with one friend's donut open">
+  <img src="docs/screenshots/week.png" height="320" alt="The narrow window: the week as a donut, with one row per activity">
   &nbsp;&nbsp;
-  <img src="docs/screenshots/stats.png" width="300" alt="Stats for a month">
+  <img src="docs/screenshots/friends.png" height="320" alt="Friends ranked by hours this week, with the year map folded into weekly bars">
 </p>
 
 ## Download
