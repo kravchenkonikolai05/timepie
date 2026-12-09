@@ -1,4 +1,6 @@
-# Puts assets/donut.png on a white macOS icon tile and writes assets/AppIcon.iconset + AppIcon.icns.
+# Puts assets/donut.png on white and writes assets/AppIcon.iconset + AppIcon.icns.
+# The app icon is a full white square: macOS 26 cuts it to its own shape, and puts any
+# icon with see-through corners on a grey tile. docs/icon.png gets a drawn rounded tile.
 # Run: python3 scripts/make-mac-icon.py
 import subprocess
 from pathlib import Path
@@ -37,12 +39,18 @@ d = int(tile * 0.80)
 donut = donut.resize((d, d), Image.LANCZOS)
 canvas.alpha_composite(donut, ((S - d) // 2, (S - d) // 2))
 
-master = canvas.resize((1024, 1024), Image.LANCZOS)
+readme = canvas.resize((512, 512), Image.LANCZOS)
+
+full = Image.new("RGBA", (S, S), (255, 255, 255, 255))
+fd = int(S * 0.80)            # macOS shrinks the square to its tile, so scale up to match
+big = Image.open(root / "assets/donut.png").convert("RGBA").resize((fd, fd), Image.LANCZOS)
+full.alpha_composite(big, ((S - fd) // 2, (S - fd) // 2))
+master = full.resize((1024, 1024), Image.LANCZOS)
 iconset = root / "assets/AppIcon.iconset"
 for pt in (16, 32, 128, 256, 512):
     for scale in (1, 2):
         name = f"icon_{pt}x{pt}{'@2x' if scale == 2 else ''}.png"
         master.resize((pt * scale, pt * scale), Image.LANCZOS).save(iconset / name)
 subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(root / "assets/AppIcon.icns")], check=True)
-master.resize((512, 512), Image.LANCZOS).save(root / "docs/icon.png")
+readme.save(root / "docs/icon.png")
 print("icon written")
