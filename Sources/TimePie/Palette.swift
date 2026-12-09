@@ -122,6 +122,8 @@ enum Motion {
     static let chart = Animation.spring(response: 0.45, dampingFraction: 1)
     /// What Reduce Motion gets instead: a short cross-fade, no travel or bounce.
     static let reduced = Animation.easeInOut(duration: 0.2)
+    /// The donut opening into the stripe when the window jumps between narrow and wide.
+    static let morph = Animation.smooth(duration: 0.55)
 }
 
 extension View {

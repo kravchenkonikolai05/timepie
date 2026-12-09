@@ -1,7 +1,7 @@
 {
   "name": "timepie",
   "productName": "TimePie",
-  "version": "2.9.2",
+  "version": "3.0.0",
   "description": "TimePie — a weekly time donut",
   "author": "Nikolai Kravchenko",
   "main": "main.js",

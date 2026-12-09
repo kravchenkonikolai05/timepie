@@ -6,6 +6,9 @@ enum Settings {
     static let showDayAverage = "showDayAverage"
     /// Sleep or shutdown logs and stops the running timer. On unless turned off.
     static let stopTimerOnSleep = "stopTimerOnSleep"
+    /// What runs along the bottom of a wide window: `yearMap` (every day as a square)
+    /// or `history` (past weeks as donuts).
+    static let wideBottom = "wideBottom"
 
     static var stopsTimerOnSleep: Bool {
         UserDefaults.standard.object(forKey: stopTimerOnSleep) as? Bool ?? true
@@ -19,6 +22,7 @@ struct SettingsView: View {
     let week: Date
     @AppStorage(Settings.showDayAverage) private var showDayAverage = false
     @AppStorage(Settings.stopTimerOnSleep) private var stopTimerOnSleep = true
+    @AppStorage(Settings.wideBottom) private var wideBottom = "yearMap"
     @Environment(Store.self) private var store
     @Environment(Friends.self) private var friends
     private var palettes = Palettes.shared
@@ -41,6 +45,22 @@ struct SettingsView: View {
                     Toggle("Show average per day", isOn: $showDayAverage)
                         .toggleStyle(.switch)
                         .labelsHidden()
+                }
+                .padding(12)
+            }
+
+            heading("Wide Window")
+                .padding(.top, 14)
+            card {
+                HStack {
+                    Text("Along the bottom")
+                    Spacer()
+                    Picker("Along the bottom", selection: $wideBottom) {
+                        Text("Year map").tag("yearMap")
+                        Text("Past weeks").tag("history")
+                    }
+                    .labelsHidden()
+                    .fixedSize()
                 }
                 .padding(12)
             }

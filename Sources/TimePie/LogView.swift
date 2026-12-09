@@ -6,6 +6,10 @@ import SwiftUI
 struct LogView: View {
     @Environment(Store.self) private var store
     let weekStart: Date
+    /// A fixed width in the toolbar's popover; nil fills the side panel of a wide window.
+    var width: CGFloat? = 320
+    /// How tall the list grows before it scrolls.
+    var maxListHeight: CGFloat = 400
 
     @State private var hoveredID: UUID?
 
@@ -97,10 +101,10 @@ struct LogView: View {
                     .padding(.bottom, 8)
                 }
                 // Tall enough for a busy week, then it scrolls.
-                .frame(height: min(400, CGFloat(lines.count) * 38 + CGFloat(sections.count) * 28 + 12))
+                .frame(height: min(maxListHeight, CGFloat(lines.count) * 38 + CGFloat(sections.count) * 28 + 12))
             }
         }
-        .frame(width: 320)
+        .frame(width: width)
     }
 
     private func row(_ line: Line) -> some View {

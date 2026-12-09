@@ -55,6 +55,11 @@ private struct FullScreenBlocker: NSViewRepresentable {
             guard let window else { return }
             window.collectionBehavior.remove(.fullScreenPrimary)
             window.collectionBehavior.insert(.fullScreenNone)
+            // TIMEPIE_WINDOW_SIZE=1280x780 opens the window at that size, for a test run.
+            if let size = ProcessInfo.processInfo.environment["TIMEPIE_WINDOW_SIZE"]?
+                .split(separator: "x").compactMap({ Double($0) }), size.count == 2 {
+                window.setFrame(NSRect(x: 0, y: 0, width: size[0], height: size[1]), display: true)
+            }
         }
     }
 }

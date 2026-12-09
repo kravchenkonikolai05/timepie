@@ -5,6 +5,11 @@ import SwiftUI
 struct StatsView: View {
     @Environment(Store.self) private var store
     @Binding var selection: StatsSelection
+    /// Laid out across a wide window's panel: the calendar on the left, the chart and
+    /// its breakdown beside it, rather than all in one column.
+    var wide = false
+    /// Shown above the calendar: the panel's own ‹ title › row, in a wide window.
+    var header: AnyView? = nil
 
     @State private var hoveredID: UUID?
     /// The average last picked. It comes back whenever the selection is long enough for it.
@@ -26,8 +31,8 @@ struct StatsView: View {
         }
         let total = slices.reduce(0) { $0 + $1.minutes }
 
-        VStack(spacing: 22) {
-            VStack(spacing: 10) {
+        let picker = VStack(spacing: 10) {
+                if let header { header }
                 Picker("Show", selection: Binding(
                     get: { selection.mode },
                     set: { mode in change { selection.pick(mode, logged: store.loggedSpan) } }
@@ -40,7 +45,7 @@ struct StatsView: View {
                 StatsCalendar(selection: $selection, onClick: { day in change { selection.click(day) } })
             }
 
-            VStack(spacing: 8) {
+        let chart = VStack(spacing: 8) {
                 DonutChart(slices: slices, hoveredID: hoveredID, onHover: { hoveredID = $0 })
                     .frame(height: 220)
                 if total > 0, counted > 1 {
@@ -53,7 +58,7 @@ struct StatsView: View {
                 }
             }
 
-            VStack(spacing: 10) {
+        let list = VStack(spacing: 10) {
                 if averages.count > 1 {
                     Picker("Average", selection: Binding(
                         get: { shownAverage },
@@ -70,8 +75,19 @@ struct StatsView: View {
 
                 breakdown(slices.filter { $0.minutes > 0 }.sorted { $0.minutes > $1.minutes }, total: total)
             }
+
+        if wide {
+            HStack(alignment: .top, spacing: 24) {
+                picker.frame(width: Self.calendarWidth)
+                VStack(spacing: 22) { chart; list }
+            }
+        } else {
+            VStack(spacing: 22) { picker; chart; list }
         }
     }
+
+    /// The calendar's width in a wide window: enough for its seven columns, no more.
+    static let calendarWidth: CGFloat = 300
 
     private func change(_ update: () -> Void) {
         withAnimation(reduceMotion ? Motion.reduced : Motion.snappy, update)

@@ -6,6 +6,9 @@ import SwiftUI
 /// it like everything else.
 struct FriendsView: View {
     let week: Date
+    /// The list scrolls inside its card, which stops at the height it's given: for a
+    /// wide window's panel, which doesn't scroll as a whole.
+    var scrollsRows = false
 
     @Environment(Friends.self) private var friends
     /// Adding a friend, or starting or joining a group, over the tab on screen.
@@ -30,14 +33,16 @@ struct FriendsView: View {
                     // are in the panel at the bottom of the window.
                     Leaderboard(standings: friends.standings(week: week),
                                 alone: "Nobody else is here yet. Invite your friends with +, or send them the group code from the panel below.",
-                                rename: { friends.rename(group: group.code, to: $0) })
+                                rename: { friends.rename(group: group.code, to: $0) },
+                                scrollsRows: scrollsRows)
                         .id(group.code)
                 } else if friends.me == nil {
                     WelcomeCard(adding: $adding)
                 } else {
                     Leaderboard(standings: friends.everyone(week: week),
                                 alone: "No friends here yet. Click + to add one.",
-                                rename: { friends.setMyName($0) })
+                                rename: { friends.setMyName($0) },
+                                scrollsRows: scrollsRows)
                 }
             }
             status
@@ -205,6 +210,8 @@ private struct Leaderboard: View {
     let alone: String
     /// Changes the name you go by here.
     let rename: (String) -> Void
+    /// The rows scroll inside the card once they don't fit.
+    var scrollsRows = false
 
     @Environment(Friends.self) private var friends
     @State private var removing: Friends.Standing?
@@ -214,7 +221,7 @@ private struct Leaderboard: View {
     @State private var hoveredID: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var body: some View {
+    private var rows: some View {
         VStack(spacing: RowMetrics.spacing) {
             ForEach(standings) { standing in
                 VStack(spacing: 0) {
@@ -243,6 +250,22 @@ private struct Leaderboard: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .padding(12)
+            }
+        }
+    }
+
+    var body: some View {
+        Group {
+            if scrollsRows {
+                // As tall as its rows while they fit; past that, as tall as there's room
+                // for, with the rows scrolling inside.
+                ViewThatFits(in: .vertical) {
+                    rows
+                    ScrollView { rows }
+                        .scrollBounceBehavior(.basedOnSize)
+                }
+            } else {
+                rows
             }
         }
         .padding(6)

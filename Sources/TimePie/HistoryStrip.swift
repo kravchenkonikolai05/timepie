@@ -7,6 +7,8 @@ struct HistoryStrip: View {
     let weeks: [WeekThumb]
     let selectedWeekStart: Date
     let onSelect: (Date) -> Void
+    /// Open all the time, with no button to fold it: the wide window has room for it.
+    var alwaysOpen = false
 
     @State private var expanded = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -20,6 +22,7 @@ struct HistoryStrip: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if !alwaysOpen {
             Button {
                 withAnimation(reduceMotion ? Motion.reduced : Motion.snappy) { expanded.toggle() }
             } label: {
@@ -53,8 +56,9 @@ struct HistoryStrip: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            }
 
-            if expanded {
+            if expanded || alwaysOpen {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 6) {
                         ForEach(weeks) { week in
@@ -62,6 +66,7 @@ struct HistoryStrip: View {
                         }
                     }
                     .padding(.horizontal, 8)
+                    .padding(.vertical, alwaysOpen ? 8 : 0)
                     .padding(.bottom, 8)
                 }
                 // Weeks run oldest → newest, so open at the right edge (this week).

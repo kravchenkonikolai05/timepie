@@ -24,6 +24,20 @@ struct ContentView: View {
     /// Preferences. TIMEPIE_SHOW_SETTINGS opens on it, for a test run.
     @State private var showingSettings = ProcessInfo.processInfo.environment["TIMEPIE_SHOW_SETTINGS"] != nil
     @AppStorage(Settings.showDayAverage) private var showDayAverage = false
+    /// The panel beside the tasks in a wide window.
+    @AppStorage(SidePanel.storageKey) private var sidePanel: SidePanel = .stats
+    /// The window is wide enough for the donut and the list side by side.
+    @State private var isWide = false
+    @State private var widthJumps = WidthJumps()
+    /// The change from narrow to wide while it's animated after a jump in the window's
+    /// size; nil while the width drives it directly.
+    @State private var morph: Double?
+    /// Keeps the wide layout up while it rolls back into the narrow one.
+    @State private var morphAnimating = false
+    /// Where the running change is going: 0 back to the donut, 1 out to the stripe.
+    @State private var morphTarget: Double?
+    /// What the wide window shows along its bottom, picked in settings.
+    @AppStorage(Settings.wideBottom) private var wideBottom = "yearMap"
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// The row being dragged by its handle, and how far it has travelled.
@@ -122,24 +136,71 @@ struct ContentView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 22) {
-                if showingSettings {
-                    SettingsView(week: viewedWeek)
-                } else if showingStats {
-                    StatsView(selection: $stats)
-                } else if showingFriends {
-                    FriendsView(week: viewedWeek)
-                } else {
-                    chart
-                    rows
+        routesPagesToSidePanel(layout)
+    }
+
+    /// The narrow layout, or past `WideLayout.morphStart` the one that turns into the
+    /// wide layout step by step as the window widens.
+    private var adaptiveLayout: some View {
+        GeometryReader { geo in
+            let width = geo.size.width
+            let wide = width >= WideLayout.minWidth
+            // Dragging the window's edge moves the change along with it. The zoom button
+            // jumps straight to the new size: then the change is animated from where it was.
+            let _ = widthJumps.note(width)
+            let progress = morph ?? widthJumps.pendingFrom ?? WideLayout.progress(for: width)
+            // A page open in place of the week stays there until the panel has room for it.
+            let pageOpen = showingSettings || (!wide && (showingStats || showingFriends))
+            let showWide = (width > WideLayout.morphStart || progress > 0 || morphAnimating) && !pageOpen
+            // Going back to the donut, the narrow layout is built at the start, while macOS
+            // is still moving the window, rather than at the end, where building it all
+            // (the chart, the list) caught as the change landed. Till then it's all but clear.
+            let narrowEarly = showWide && morphAnimating && morphTarget == 0
+            ZStack(alignment: .top) {
+                if !showWide || narrowEarly {
+                    narrowLayout
+                        .opacity(showWide ? 0.001 : 1)
+                        .allowsHitTesting(!showWide)
+                }
+                if showWide {
+                    wideLayout(width: width, progress: progress)
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 12)
-            .padding(.bottom, 20)
+            .onAppear { isWide = wide; _ = FullScreenWatch.shared }
+            .onChange(of: wide) { _, now in isWide = now }
+            .onChange(of: width) { _, now in
+                guard let from = widthJumps.pendingFrom else { return }
+                widthJumps.started()
+                guard !reduceMotion else { return }
+                morph = from
+                morphAnimating = true
+                morphTarget = WideLayout.progress(for: now)
+                animateMorph(to: WideLayout.progress(for: now))
+            }
         }
-        .scrollBounceBehavior(.basedOnSize)
+    }
+
+    /// Plays the change to `target`. Going in or out of full screen, macOS shows a still
+    /// picture of the window until it's done, and a zoom is a live resize, during which
+    /// SwiftUI animates nothing: either way this waits for it to end first.
+    private func animateMorph(to target: Double, waited: Int = 0) {
+        if waited < 100, FullScreenWatch.shared.changing || NSApp.windows.contains(where: \.inLiveResize) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
+                animateMorph(to: target, waited: waited + 1)
+            }
+            return
+        }
+        withAnimation(Motion.morph, completionCriteria: .logicallyComplete) {
+            morph = target
+        } completion: {
+            morph = nil
+            morphAnimating = false
+            morphTarget = nil
+        }
+    }
+
+    private var layout: some View {
+        adaptiveLayout
         // Clicking the background ends any inline edit: focus goes back to the window.
         .contentShape(Rectangle())
         .onTapGesture { rootFocused = true }
@@ -156,12 +217,12 @@ struct ContentView: View {
                     .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
                 // A group's code and settings, kept out of the way like History.
-                if showingFriends, let group = friends.current {
+                if showingFriends, !isWide, let group = friends.current {
                     GroupPanel(group: group)
                         .id(group.code)
                         .padding([.horizontal, .bottom], 12)
                 }
-                if !showingFriends && !showingStats && !showingSettings {
+                if !isWide && !showingFriends && !showingStats && !showingSettings {
                     HistoryStrip(
                         weeks: historyThumbs(),
                         selectedWeekStart: viewedWeek,
@@ -185,8 +246,8 @@ struct ContentView: View {
         // A timer still running from before a relaunch goes out too, not only a new one.
         .onAppear { friends.setTimer(sharedTimer) }
         // The friends page keeps itself current while it's on screen.
-        .task(id: showingFriends) {
-            guard showingFriends else { return }
+        .task(id: friendsOnScreen) {
+            guard friendsOnScreen else { return }
             while !Task.isCancelled {
                 await friends.refresh()
                 // Often enough to catch a friend starting a timer.
@@ -232,6 +293,20 @@ struct ContentView: View {
         }
     }
 
+    /// A wide window has room for stats, friends and the log beside the week, so the
+    /// menu opens them in the side panel instead of in place of the week.
+    private func routesPagesToSidePanel(_ content: some View) -> some View {
+        content
+            .onChange(of: showingStats) { if isWide && showingStats { open(.stats) } }
+            .onChange(of: showingFriends) { if isWide && showingFriends { open(.friends) } }
+            .onChange(of: showingLog) { if isWide && showingLog { open(.log) } }
+            .onChange(of: isWide) {
+                guard isWide else { return }
+                if showingStats { open(.stats) } else if showingFriends { open(.friends) }
+                if showingLog { open(.log) }
+            }
+    }
+
     // MARK: - Toolbar
 
     /// Week navigation lives in the window's toolbar, the way Calendar does it: arrows
@@ -253,6 +328,17 @@ struct ContentView: View {
             }
             .disabled(showingStats && stats.mode == .allTime)
         }
+        // In a wide window the panel's pages are picked in the middle of the toolbar.
+        ToolbarItem(placement: .principal) {
+            if isWide {
+                Picker("Panel", selection: $sidePanel) {
+                    ForEach(SidePanel.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            }
+        }
         ToolbarItem(placement: .primaryAction) {
             // The pages live in one ☰ menu, whatever the window's width.
             Menu {
@@ -265,6 +351,22 @@ struct ContentView: View {
             .popover(isPresented: $showingLog, arrowEdge: .bottom) {
                 LogView(weekStart: viewedWeek)
             }
+        }
+    }
+
+    /// Along the bottom of a wide window: past weeks as donuts, or every day as a square.
+    @ViewBuilder
+    private var wideBottomView: some View {
+        if wideBottom == "history" {
+            HistoryStrip(weeks: historyThumbs(weeks: 26), selectedWeekStart: viewedWeek,
+                         onSelect: { select(week: $0) }, alwaysOpen: true)
+        } else {
+            YearMap(today: today, onOpen: { day in
+                withAnimation(motion(Motion.snappy)) {
+                    stats = StatsSelection(today: day)
+                    sidePanel = .stats
+                }
+            })
         }
     }
 
@@ -290,9 +392,168 @@ struct ContentView: View {
     private var chart: some View {
         DonutChart(slices: slices(), hoveredID: hoveredID, caption: dayAverageCaption,
                    showsFolders: true,
-                   groupNames: Dictionary(uniqueKeysWithValues: store.folders.map { ($0.id, $0.name) }),
+                   groupNames: folderNames,
                    onHover: { hoveredID = $0 })
             .frame(height: 240)
+    }
+
+    private var folderNames: [UUID: String] {
+        Dictionary(uniqueKeysWithValues: store.folders.map { ($0.id, $0.name) })
+    }
+
+    // MARK: - Layouts
+
+    /// One column, for a narrow window: the donut over the list, or a page in its place.
+    private var narrowLayout: some View {
+        ScrollView {
+            VStack(spacing: 22) {
+                if showingSettings {
+                    SettingsView(week: viewedWeek)
+                } else if showingStats {
+                    StatsView(selection: $stats)
+                } else if showingFriends {
+                    FriendsView(week: viewedWeek)
+                } else {
+                    chart
+                    rows
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+            .padding(.bottom, 20)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
+
+    /// The week as a stripe across the top, the tasks and the chosen panel side by side
+    /// below it. Between `morphStart` and `morphEnd` it's part way there: the donut
+    /// opening out, the list narrowing and the panel fading in beside it.
+    private func wideLayout(width: CGFloat, progress p: Double) -> some View {
+        let e = p * p * (3 - 2 * p)
+        let inner = width - 2 * WideLayout.margin
+        let tasks = inner + (min(inner, WideLayout.tasksWidth(for: width)) - inner) * e
+        // The panel takes what the list leaves; the list's own margin is the gap between them.
+        let panelWidth = width - tasks - 2 * WideLayout.margin
+        return VStack(spacing: 0) {
+            WeekStripe(slices: slices(), progress: p, width: inner, hoveredID: hoveredID,
+                       caption: dayAverageCaption, groupNames: folderNames,
+                       onHover: { hoveredID = $0 })
+                .padding(.horizontal, WideLayout.margin)
+                .padding(.top, 12)
+            HStack(alignment: .top, spacing: 0) {
+                // The narrow layout's 22 pt under the donut, closing to 12 under the stripe.
+                column(top: 22 - 10 * e) { rows }
+                    .frame(width: tasks + 2 * WideLayout.margin)
+                // Laid out at its full width and uncovered from the right as the list
+                // narrows, rather than squeezed. Always there, so it isn't built mid-drag.
+                panelColumn(top: 22 - 10 * e)
+                    .frame(width: max(panelWidth, WideLayout.panelWidth(for: width)))
+                    .frame(width: max(0, panelWidth), alignment: .leading)
+                    .clipped()
+                    .opacity(Double(min(1, max(0, (e - 0.3) / 0.5))))
+                    .allowsHitTesting(e > 0.5)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            // Below the columns rather than over them, so they end above it.
+            if isWide {
+                wideBottomView
+                    .padding(.horizontal, WideLayout.margin)
+                    .padding(.bottom, 14)
+                    .opacity(Double(min(1, max(0, (e - 0.3) / 0.5))))
+            }
+        }
+    }
+
+    /// The panel's column. Friends scrolls inside its own card, so its column doesn't
+    /// scroll and stops at the year map; the other pages scroll as a whole.
+    @ViewBuilder
+    private func panelColumn(top: CGFloat) -> some View {
+        if sidePanel == .friends {
+            panel
+                .padding(.trailing, WideLayout.margin)
+                .padding(.top, top)
+                .padding(.bottom, 14)
+                .frame(maxHeight: .infinity, alignment: .top)
+        } else {
+            column(top: top, leading: 0) { panel }
+        }
+    }
+
+    private func column(top: CGFloat, leading: CGFloat = WideLayout.margin,
+                        @ViewBuilder _ content: () -> some View) -> some View {
+        ScrollView {
+            content()
+                .padding(.leading, leading)
+                .padding(.trailing, WideLayout.margin)
+                .padding(.top, top)
+                .padding(.bottom, 20)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        // A column longer than its room fades out at the bottom rather than being cut
+        // off flat. One that fits ends in its own bottom padding, where nothing shows.
+        .mask {
+            VStack(spacing: 0) {
+                Color.black
+                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 20)
+            }
+        }
+    }
+
+    // MARK: - Side panel
+
+    /// Stats, friends, history or the log, picked at the top. The choice is remembered.
+    private var panel: some View {
+        // The choice of page sits in the toolbar, so the panel starts level with the list.
+        VStack(spacing: 18) {
+            switch sidePanel {
+            case .stats:
+                StatsView(selection: $stats, wide: true, header: AnyView(statsHeader))
+            case .friends:
+                FriendsView(week: viewedWeek, scrollsRows: true)
+                if let group = friends.current {
+                    GroupPanel(group: group)
+                        .id(group.code)
+                }
+            case .log:
+                LogView(weekStart: viewedWeek, width: nil, maxListHeight: 640)
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.quinary))
+            }
+        }
+    }
+
+    /// The toolbar arrows move the week, so stats in the panel has arrows of its own.
+    private var statsHeader: some View {
+        HStack {
+            Button { withAnimation(motion(Motion.snappy)) { stats.step(-1) } } label: {
+                Image(systemName: "chevron.left")
+            }
+            .help("Previous \(stats.unitName.lowercased())")
+            Spacer()
+            Text(stats.title)
+                .font(.headline)
+                .monospacedDigit()
+            Spacer()
+            Button { withAnimation(motion(Motion.snappy)) { stats.step(1) } } label: {
+                Image(systemName: "chevron.right")
+            }
+            .help("Next \(stats.unitName.lowercased())")
+        }
+        .buttonStyle(.borderless)
+        .disabled(stats.mode == .allTime)
+    }
+
+    /// Shows a page in the side panel, and closes it where it would take the week's place.
+    private func open(_ page: SidePanel) {
+        sidePanel = page
+        showingStats = false
+        showingFriends = false
+        showingLog = false
+    }
+
+    /// Friends is on screen, as a page or in the side panel.
+    private var friendsOnScreen: Bool {
+        showingFriends || (isWide && sidePanel == .friends)
     }
 
     // MARK: - Rows
@@ -309,7 +570,12 @@ struct ContentView: View {
                     // A folder's tasks drop out of it when it opens and fold back up
                     // into it when it closes — the same path both ways.
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -8)))
-                    .onHover { hoveredID = $0 ? row.id : nil }
+                    // Not while the layout changes: rows sliding under a still cursor
+                    // would light up one after another and slow the change down.
+                    .onHover { inside in
+                        guard !morphAnimating else { return }
+                        hoveredID = inside ? row.id : nil
+                    }
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                         rowStride = $0 + RowMetrics.spacing
                     }
@@ -578,9 +844,9 @@ struct ContentView: View {
         }
     }
 
-    private func historyThumbs() -> [HistoryStrip.WeekThumb] {
+    private func historyThumbs(weeks: Int = 12) -> [HistoryStrip.WeekThumb] {
         let thisWeek = WeekMath.weekStart(for: today)
-        return (-11...0).map { offset in
+        return (-(weeks - 1)...0).map { offset in
             let start = WeekMath.addWeeks(offset, to: thisWeek)
             let end = WeekMath.weekEnd(for: start)
             let slices = store.activities(forWeek: start).compactMap { activity -> Slice? in
@@ -640,6 +906,45 @@ private struct PagesTakeTurns: ViewModifier {
         content.onChange(of: pages.map(\.wrappedValue)) { old, new in
             guard let opened = new.indices.first(where: { new[$0] && !old[$0] }) else { return }
             for i in pages.indices where i != opened { pages[i].wrappedValue = false }
+        }
+    }
+}
+
+/// Tells a window resized by dragging, a little at a time, from one that jumped to a new
+/// size, as the zoom button does. Kept outside SwiftUI's state: it's read while drawing,
+/// so the first frame at the new size can still show the change where it was.
+private final class WidthJumps {
+    /// Far enough in one step that the window can't have been dragged there.
+    static let threshold: CGFloat = 150
+
+    private var last: CGFloat = 0
+    /// After a jump, until its animation starts: how far the change was before it.
+    private(set) var pendingFrom: Double?
+
+    func note(_ width: CGFloat) {
+        guard width != last else { return }
+        defer { last = width }
+        pendingFrom = last > 0 && abs(width - last) > Self.threshold
+            ? WideLayout.progress(for: last) : nil
+    }
+
+    func started() { pendingFrom = nil }
+}
+
+/// Whether a window is on its way in or out of full screen.
+private final class FullScreenWatch {
+    static let shared = FullScreenWatch()
+    private(set) var changing = false
+
+    private init() {
+        let centre = NotificationCenter.default
+        for (name, changing) in [(NSWindow.willEnterFullScreenNotification, true),
+                                 (NSWindow.willExitFullScreenNotification, true),
+                                 (NSWindow.didEnterFullScreenNotification, false),
+                                 (NSWindow.didExitFullScreenNotification, false)] {
+            centre.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.changing = changing
+            }
         }
     }
 }
