@@ -15,6 +15,7 @@ struct WeekStripe: View, Animatable {
     var caption: String?
     var groupNames: [UUID: String] = [:]
     var onHover: ((UUID?) -> Void)?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Animated when the window jumps between sizes; set straight while dragging.
     var animatableData: Double {
@@ -40,6 +41,8 @@ struct WeekStripe: View, Animatable {
     /// Room above the bar for the folder names.
     private static let labelBand: CGFloat = 20
     static let stripeHeight: CGFloat = labelBand + barThickness
+    /// A slice's height while another one is hovered.
+    private static let foldedThickness: CGFloat = 8
     /// The gap between two slices, along the ring or the bar.
     private static let gap: CGFloat = 3
     /// The line under the stripe: the total, or what the pointer is over.
@@ -53,7 +56,12 @@ struct WeekStripe: View, Animatable {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Canvas { context, size in draw(in: &context, size: size) }
+            // The hover springs from slice to slice: the hovered one lifts while the
+            // rest fold down to the bottom edge, as one animation.
+            FocusDriver(animatableData: focusTarget) { focus in
+                Canvas { context, size in draw(in: &context, size: size, focus: focus) }
+            }
+            .animation(reduceMotion ? nil : Motion.snappy, value: hoveredID)
                 .frame(height: lerp(Self.donutHeight, Self.stripeHeight, e * e))
                 .onContinuousHover { phase in
                     guard p > 0.98, let onHover else { return }
@@ -77,10 +85,13 @@ struct WeekStripe: View, Animatable {
     private var header: some View {
         let focused = shown.first { $0.id == hoveredID }
         let folderMinutes = shown.filter { $0.group != nil && $0.group == hoveredID }.reduce(0) { $0 + $1.minutes }
+        // As in the donut: the big number is the hovered slice's or folder's time.
+        let minutes = focused?.minutes ?? (folderMinutes > 0 ? folderMinutes : total)
         return HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(Duration.format(minutes: total))
+            Text(Duration.format(minutes: minutes))
                 .font(.system(size: 22, weight: .semibold, design: .rounded))
                 .foregroundStyle(total == 0 ? .tertiary : .primary)
+                .contentTransition(.numericText())
             if let focused {
                 detail(name: focused.name, minutes: focused.minutes, colorSlot: focused.colorSlot)
             } else if folderMinutes > 0, let id = hoveredID {
@@ -94,6 +105,7 @@ struct WeekStripe: View, Animatable {
         }
         .monospacedDigit()
         .lineLimit(1)
+        .animation(reduceMotion ? nil : Motion.snappy, value: hoveredID)
     }
 
     private func detail(name: String, minutes: Int, colorSlot: Int?) -> some View {
@@ -101,7 +113,7 @@ struct WeekStripe: View, Animatable {
             if let colorSlot {
                 Circle().fill(Palette.color(slot: colorSlot)).frame(width: 8, height: 8)
             }
-            Text("\(name) · \(Duration.format(minutes: minutes)) · \(percent(minutes))")
+            Text("\(name) · \(percent(minutes))")
                 .font(.system(size: 14))
                 .foregroundStyle(.secondary)
         }
@@ -175,9 +187,18 @@ struct WeekStripe: View, Animatable {
     /// one that size drew nothing at all, which blinked at the end of the change.
     private static let flatSpan = 0.002
 
-    private func draw(in context: inout GraphicsContext, size: CGSize) {
+    /// Per slice of `shown`, in pairs: how far it's lifted, and how far it's folded
+    /// down, each 0 or 1 here and in between while they spring.
+    private var focusTarget: AnimatableValues {
+        AnimatableValues(values: shown.flatMap { slice -> [Double] in
+            let lifted = isLifted(slice)
+            return [lifted ? 1 : 0, hoveredID != nil && !lifted ? 1 : 0]
+        })
+    }
+
+    private func draw(in context: inout GraphicsContext, size: CGSize, focus: AnimatableValues) {
         if p >= 0.999 || 2 * Double.pi * pow(1 - Double(e), 1.5) < Self.flatSpan {
-            drawBar(in: &context, size: size)
+            drawBar(in: &context, size: size, focus: focus)
             return
         }
         let (a, top, scale) = arc(in: size)
@@ -374,7 +395,7 @@ struct WeekStripe: View, Animatable {
 
     /// The finished stripe: straight slices, each named inside when it's wide enough,
     /// and each folder's run marked by a line above it with the folder's name.
-    private func drawBar(in context: inout GraphicsContext, size: CGSize) {
+    private func drawBar(in context: inout GraphicsContext, size: CGSize, focus: AnimatableValues) {
         let y = Self.labelBand, thickness = Self.barThickness
         if total == 0 {
             let rect = CGRect(x: 0, y: y, width: size.width, height: thickness)
@@ -383,23 +404,29 @@ struct WeekStripe: View, Animatable {
             return
         }
         var x: CGFloat = 0
+        // Where each slice sits at rest, for the folder lines: they stay put.
         var frames: [(Slice, CGRect)] = []
         for slice in shown {
             let w = size.width * CGFloat(slice.minutes) / CGFloat(total)
-            let lift: CGFloat = isLifted(slice) ? 2 : 0
-            let rect = CGRect(x: x + Self.gap / 2, y: y - lift,
-                              width: max(0, w - Self.gap), height: thickness + 2 * lift)
-            frames.append((slice, rect))
+            frames.append((slice, CGRect(x: x + Self.gap / 2, y: y, width: max(0, w - Self.gap), height: thickness)))
             x += w
         }
-        for (slice, rect) in frames {
-            context.opacity = opacity(for: slice)
+        for (i, (slice, rest)) in frames.enumerated() {
+            let lift = CGFloat(focus[2 * i]) * 2, fold = CGFloat(focus[2 * i + 1])
+            // Folded, a slice keeps its bottom edge and flattens to a thin band.
+            let height = thickness - (thickness - Self.foldedThickness) * fold
+            let rect = CGRect(x: rest.minX, y: y + thickness - height - lift,
+                              width: rest.width, height: height + 2 * lift)
+            context.opacity = 1 - 0.45 * Double(fold)
             let color = Palette.color(slot: slice.colorSlot)
-            context.fill(Path(roundedRect: rect, cornerRadius: 6, style: .continuous), with: .color(color))
+            context.fill(Path(roundedRect: rect, cornerRadius: min(6, rect.height / 2), style: .continuous),
+                         with: .color(color))
             let name = context.resolve(Text(slice.name)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Self.isLight(color) ? Color.black.opacity(0.75) : .white))
-            if name.measure(in: rect.size).width + 16 < rect.width {
+            // The name goes before the slice is too flat to hold it.
+            if fold < 0.5, name.measure(in: rest.size).width + 16 < rect.width {
+                context.opacity = Double(1 - 2 * fold)
                 context.draw(name, at: CGPoint(x: rect.midX, y: rect.midY))
             }
         }
@@ -459,4 +486,28 @@ struct WeekStripe: View, Animatable {
         guard let c = NSColor(color).usingColorSpace(.sRGB) else { return false }
         return 0.2126 * c.redComponent + 0.7152 * c.greenComponent + 0.0722 * c.blueComponent > 0.6
     }
+}
+
+/// Numbers SwiftUI animates together: a list that may grow or shrink, where a missing
+/// number counts as 0.
+struct AnimatableValues: VectorArithmetic {
+    var values: [Double]
+
+    subscript(i: Int) -> Double { i < values.count ? values[i] : 0 }
+
+    static var zero: Self { .init(values: []) }
+    static func + (l: Self, r: Self) -> Self { combine(l, r, +) }
+    static func - (l: Self, r: Self) -> Self { combine(l, r, -) }
+    private static func combine(_ l: Self, _ r: Self, _ op: (Double, Double) -> Double) -> Self {
+        .init(values: (0..<max(l.values.count, r.values.count)).map { op(l[$0], r[$0]) })
+    }
+    mutating func scale(by rhs: Double) { values = values.map { $0 * rhs } }
+    var magnitudeSquared: Double { values.reduce(0) { $0 + $1 * $1 } }
+}
+
+/// Hands its content the values part way through an animation.
+private struct FocusDriver<Content: View>: View, Animatable {
+    var animatableData: AnimatableValues
+    let content: (AnimatableValues) -> Content
+    var body: some View { content(animatableData) }
 }

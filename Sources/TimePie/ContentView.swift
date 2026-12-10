@@ -572,10 +572,21 @@ struct ContentView: View {
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -8)))
                     // Not while the layout changes: rows sliding under a still cursor
                     // would light up one after another and slow the change down.
+                    // The hover area reaches half the gap up and down, so the
+                    // cursor never falls between two rows and drops the highlight.
+                    .padding(.vertical, RowMetrics.spacing / 2)
+                    .contentShape(Rectangle())
                     .onHover { inside in
                         guard !morphAnimating else { return }
-                        hoveredID = inside ? row.id : nil
+                        // Only clear our own highlight: the next row may already
+                        // have taken it when this one reports the exit.
+                        if inside {
+                            hoveredID = row.id
+                        } else if hoveredID == row.id {
+                            hoveredID = nil
+                        }
                     }
+                    .padding(.vertical, -RowMetrics.spacing / 2)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                         rowStride = $0 + RowMetrics.spacing
                     }
