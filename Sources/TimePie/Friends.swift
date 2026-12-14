@@ -629,9 +629,9 @@ final class Friends {
 
     /// All your friends for one week, highest total first, and you.
     ///
-    /// People in your groups whose app is from before 2.9.0 have no person id, so they can't
-    /// be friends yet. They're here too, until they update. Someone in two groups is in each
-    /// as a different row; the same weeks to the minute tell it's one person.
+    /// People in your groups who aren't your friends are here too, with the group they're
+    /// from. Those whose app is from before 2.9.0 have no person id: someone in two groups
+    /// is in each as a different row, and the same weeks to the minute tell it's one person.
     func everyone(week: Date) -> [Standing] {
         let key = DayStamp.string(from: WeekMath.weekStart(for: week))
         var rows = friendList.map {
@@ -639,10 +639,18 @@ final class Friends {
                      week: $0.weeks.first { $0.week == key }, live: $0.live, isFriend: true)
         }
         let myRows = Set(groups.map(\.memberID.uuidString))
-        var seen = Set<String>()
+        // Friends and you are here already, by person id.
+        var seen = Set(friendList.map(\.id))
+        if let me { seen.insert(me.id.uuidString) }
         for group in groups {
-            for member in membersByGroup[group.code] ?? []
-            where member.person == nil && !myRows.contains(member.id) && seen.insert(Friends.fingerprint(member)).inserted {
+            let members = membersByGroup[group.code] ?? []
+            // Someone who updated past 2.9.0 got a new row in the group; their old one
+            // stays behind with old weeks, under the same name.
+            let updated = Set(members.filter { $0.person != nil }.map { $0.name.lowercased() })
+            for member in members
+            where !myRows.contains(member.id)
+                && (member.person != nil || !updated.contains(member.name.lowercased()))
+                && seen.insert(member.person ?? Friends.fingerprint(member)).inserted {
                 rows.append(Standing(id: member.id, name: member.name, isMe: false,
                                      week: member.weeks.first { $0.week == key }, live: member.live,
                                      group: group.title))

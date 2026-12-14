@@ -219,6 +219,8 @@ private struct Leaderboard: View {
     @State private var nameDraft = ""
     @State private var expanded: Set<String> = []
     @State private var hoveredID: String?
+    /// The rows' own height, which the scroll view grows to while there's room.
+    @State private var rowsHeight: CGFloat?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var rows: some View {
@@ -258,12 +260,22 @@ private struct Leaderboard: View {
         Group {
             if scrollsRows {
                 // As tall as its rows while they fit; past that, as tall as there's room
-                // for, with the rows scrolling inside.
-                ViewThatFits(in: .vertical) {
+                // for, with the rows scrolling inside. Always the same scroll view, so a
+                // row opening or closing animates in place instead of the list being
+                // swapped for another copy of it halfway.
+                ScrollView {
                     rows
-                    ScrollView { rows }
-                        .scrollBounceBehavior(.basedOnSize)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                            // The first height is set as is, so the card doesn't grow open.
+                            if rowsHeight == nil {
+                                rowsHeight = height
+                            } else {
+                                withAnimation(reduceMotion ? Motion.reduced : Motion.snappy) { rowsHeight = height }
+                            }
+                        }
                 }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: rowsHeight ?? 0)
             } else {
                 rows
             }
@@ -311,7 +323,7 @@ private struct Leaderboard: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                        .help("In \(group). Becomes a friend once their TimePie is up to date.")
+                        .help("In \(group). Not one of your friends yet.")
                 }
             }
             .foregroundStyle(standing.total == 0 ? .secondary : .primary)

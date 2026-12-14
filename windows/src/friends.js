@@ -587,10 +587,9 @@ export class Friends {
   /**
    * All your friends for one week, highest total first, and you. A friend has `isFriend`.
    *
-   * People in your groups whose app is from before 2.9.0 have no person id, so they can't
-   * be friends yet. They're here too, until they update, with the `group` they're from.
-   * Someone in two groups is in each as a different row; the same weeks to the minute
-   * tell it's one person.
+   * People in your groups who aren't your friends are here too, with the `group` they're
+   * from. Those whose app is from before 2.9.0 have no person id: someone in two groups is
+   * in each as a different row, and the same weeks to the minute tell it's one person.
    */
   everyone(weekDate) {
     const key = W.DayStamp.string(W.weekStart(weekDate));
@@ -599,11 +598,18 @@ export class Friends {
       week: f.weeks.find((w) => w.week === key) ?? null, live: f.live ?? null,
     }));
     const myRows = new Set(this.groups.map((g) => g.memberID));
-    const seen = new Set();
+    // Friends and you are here already, by person id.
+    const seen = new Set(this.friendList.map((f) => f.id));
+    if (this.me) seen.add(this.me.id);
     for (const g of this.groups) {
-      for (const m of this.#membersByGroup.get(g.code) ?? []) {
-        if (m.person || myRows.has(m.id)) continue;
-        const print = fingerprint(m);
+      const members = this.#membersByGroup.get(g.code) ?? [];
+      // Someone who updated past 2.9.0 got a new row in the group; their old one stays
+      // behind with old weeks, under the same name.
+      const updated = new Set(members.filter((m) => m.person).map((m) => m.name.toLowerCase()));
+      for (const m of members) {
+        if (myRows.has(m.id)) continue;
+        if (!m.person && updated.has(m.name.toLowerCase())) continue;
+        const print = m.person ?? fingerprint(m);
         if (seen.has(print)) continue;
         seen.add(print);
         rows.push({ id: m.id, name: m.name, isMe: false, group: groupTitle(g),

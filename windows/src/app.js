@@ -1746,7 +1746,7 @@ function Leaderboard({ standings, alone, rename }) {
                   onCancel=${() => setRenaming(false)} /></span>`
               : html`<span class="name ${s.isMe ? 'me' : ''}">${s.name}</span>`}
             ${s.isMe && html`<span class="you">You</span>`}
-            ${s.group && html`<span class="you" title=${`In ${s.group}. Becomes a friend once their TimePie is up to date.`}>${s.group}</span>`}
+            ${s.group && html`<span class="you" title=${`In ${s.group}. Not one of your friends yet.`}>${s.group}</span>`}
             ${s.live && html`<${LiveBadge} live=${s.live} />`}
             <span class="spacer" />
             <span class="standing-total num">${Duration.format(s.total)}</span>
