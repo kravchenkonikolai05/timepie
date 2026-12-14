@@ -218,32 +218,29 @@ private struct Leaderboard: View {
     @State private var renaming = false
     @State private var nameDraft = ""
     @State private var expanded: Set<String> = []
+    /// The people with nothing logged, folded at the bottom, are shown.
+    @State private var showsIdle = false
     @State private var hoveredID: String?
     /// The rows' own height, which the scroll view grows to while there's room.
     @State private var rowsHeight: CGFloat?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// People with nothing logged this week, apart from you: folded into one row at the
+    /// bottom once there are two or more of them.
+    private var idle: [Friends.Standing] {
+        standings.filter { $0.total == 0 && !$0.isMe }
+    }
+
     private var rows: some View {
-        VStack(spacing: RowMetrics.spacing) {
-            ForEach(standings) { standing in
-                VStack(spacing: 0) {
-                    summary(standing)
-                    if expanded.contains(standing.id) && standing.total > 0 {
-                        Breakdown(standing: standing)
-                            .transition(.opacity.combined(with: .offset(y: -6)))
-                    }
-                }
-                .rowChrome(isHovered: hoveredID == standing.id, isDragging: false)
-                .onHover { hoveredID = $0 ? standing.id : nil }
-                .contextMenu {
-                    if standing.isFriend {
-                        Button("Remove Friend…", role: .destructive) { removing = standing }
-                    } else if standing.isMe {
-                        Button("Change Your Name…") {
-                            nameDraft = standing.name
-                            renaming = true
-                        }
-                    }
+        let idle = idle
+        let folds = idle.count >= 2
+        let shown = folds ? standings.filter { $0.total > 0 || $0.isMe } : standings
+        return VStack(spacing: RowMetrics.spacing) {
+            ForEach(shown) { row($0) }
+            if folds {
+                idleRow(count: idle.count)
+                if showsIdle {
+                    ForEach(idle) { row($0) }
                 }
             }
             if standings.count == 1 {
@@ -255,6 +252,54 @@ private struct Leaderboard: View {
             }
         }
     }
+
+    private func row(_ standing: Friends.Standing) -> some View {
+        VStack(spacing: 0) {
+            summary(standing)
+            if expanded.contains(standing.id) && standing.total > 0 {
+                Breakdown(standing: standing)
+                    .transition(.opacity.combined(with: .offset(y: -6)))
+            }
+        }
+        .rowChrome(isHovered: hoveredID == standing.id, isDragging: false)
+        .onHover { hoveredID = $0 ? standing.id : nil }
+        .contextMenu {
+            if standing.isFriend {
+                Button("Remove Friend…", role: .destructive) { removing = standing }
+            } else if standing.isMe {
+                Button("Change Your Name…") {
+                    nameDraft = standing.name
+                    renaming = true
+                }
+            }
+        }
+        .transition(.opacity)
+    }
+
+    /// "5 bums": the people with nothing logged, opening into their rows.
+    private func idleRow(count: Int) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "chevron.right")
+                .font(.system(size: 11, weight: .semibold))
+                .rotationEffect(.degrees(showsIdle ? 90 : 0))
+                .foregroundStyle(Ink.muted)
+                .frame(width: 20)
+            Text("\(count) bums")
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 8)
+        }
+        .padding(.vertical, 7)
+        .padding(.horizontal, 8)
+        .contentShape(Rectangle())
+        .rowChrome(isHovered: hoveredID == Leaderboard.idleID, isDragging: false)
+        .onHover { hoveredID = $0 ? Leaderboard.idleID : nil }
+        .onTapGesture {
+            withAnimation(reduceMotion ? Motion.reduced : Motion.snappy) { showsIdle.toggle() }
+        }
+        .help(showsIdle ? "Hide them" : "Show them")
+    }
+
+    private static let idleID = "idle"
 
     var body: some View {
         Group {

@@ -1730,9 +1730,13 @@ function Leaderboard({ standings, alone, rename }) {
     return next;
   });
 
-  return html`
-    <div class="card board">
-      ${standings.map((s) => html`
+  // People with nothing logged this week, apart from you: folded into one row at the
+  // bottom once there are two or more of them.
+  const [showsIdle, setShowsIdle] = useState(false);
+  const idle = standings.filter((s) => s.total === 0 && !s.isMe);
+  const folds = idle.length >= 2;
+  const shown = folds ? standings.filter((s) => s.total > 0 || s.isMe) : standings;
+  const row = (s) => html`
         <div key=${s.id} class="standing ${s.total === 0 ? 'zero' : ''}"
           onContextMenu=${(e) => { if (s.isFriend || s.isMe) { e.preventDefault(); menu(s); } }}>
           <div class="standing-summary" onClick=${() => s.total > 0 && !(s.isMe && renaming) && toggle(s.id)}
@@ -1752,7 +1756,20 @@ function Leaderboard({ standings, alone, rename }) {
             <span class="standing-total num">${Duration.format(s.total)}</span>
           </div>
           ${expanded.has(s.id) && s.total > 0 && html`<${Breakdown} standing=${s} />`}
-        </div>`)}
+        </div>`;
+
+  return html`
+    <div class="card board">
+      ${shown.map(row)}
+      ${folds && html`
+        <div class="standing zero" key="idle">
+          <div class="standing-summary" onClick=${() => setShowsIdle((v) => !v)}
+            title=${showsIdle ? 'Hide them' : 'Show them'}>
+            <span class="place idle-chevron ${showsIdle ? 'open' : ''}">›</span>
+            <span class="name">${idle.length} bums</span>
+          </div>
+        </div>`}
+      ${folds && showsIdle && idle.map(row)}
       ${standings.length === 1 && html`<div class="board-note">${alone}</div>`}
     </div>
   `;

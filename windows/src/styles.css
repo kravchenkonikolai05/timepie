@@ -359,6 +359,8 @@ button { font: inherit; color: inherit; cursor: default; }
 .standing-summary { display: flex; align-items: center; gap: 12px; padding: 7px 8px; }
 .standing .place { width: 20px; text-align: center; color: var(--muted); }
 .standing .place.first { color: var(--c3); font-weight: 700; }
+.standing .idle-chevron { font-weight: 600; transition: transform 0.2s; }
+.standing .idle-chevron.open { transform: rotate(90deg); }
 .standing .name.me { font-weight: 600; }
 .standing .you { font-size: 11px; color: var(--secondary); }
 .standing-total { color: var(--secondary); }
