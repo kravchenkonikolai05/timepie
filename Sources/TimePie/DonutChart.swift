@@ -148,45 +148,47 @@ struct DonutChart: View {
         return out
     }
 
-    private func folderArcs(radius: CGFloat) -> some View {
-        let circumference = 2 * .pi * radius
-        // Pulled in at both ends so the round caps finish level with the slices' edges.
-        let capPad = Double((FolderArc.width / 2 + 2) / circumference)
-        return ZStack {
-            ForEach(spans) { span in
-                let lifted = hoveredID == span.id
-                let ink = lifted ? Ink.secondary : Ink.muted
-                let name = groupNames[span.id] ?? ""
-                // On the lower half the name turns over, so it still reads left to right.
-                let flipped = span.middle > 0.25 && span.middle < 0.75
-                let label = CurvedLabel(text: name, radius: radius, upsideDown: flipped)
-                // The arc breaks around the name, with a little air either side.
-                let half = Double((label.width / 2 + FolderArc.labelGap) / circumference)
-                let fits = !name.isEmpty && span.end - span.start > 2 * (half + capPad + 0.01)
-
-                if fits {
-                    arc(from: span.start + capPad, to: span.middle - half, radius: radius, ink: ink)
-                    arc(from: span.middle + half, to: span.end - capPad, radius: radius, ink: ink)
-                    label
-                        .foregroundStyle(ink)
-                        .rotationEffect(.radians(span.middle * 2 * .pi - (flipped ? .pi : 0)))
-                } else {
-                    arc(from: span.start + capPad, to: span.end - capPad, radius: radius, ink: ink)
-                }
-            }
+    /// Every folder in list order, empty ones too, so a new week keeps the same places
+    /// and each folder's run grows or shrinks instead of appearing or vanishing.
+    private var folderOrder: [UUID] {
+        var seen = Set<UUID>()
+        return slices.compactMap { slice in
+            guard let group = slice.group, seen.insert(group).inserted else { return nil }
+            return group
         }
-        .frame(width: radius * 2, height: radius * 2)
-        .animation(Motion.chart, value: spans)
-        .animation(Motion.snappy, value: hoveredID)
-        .allowsHitTesting(false)
     }
 
-    private func arc(from start: Double, to end: Double, radius: CGFloat, ink: Color) -> some View {
-        Circle()
-            .trim(from: start, to: max(start, end))
-            .stroke(ink, style: StrokeStyle(lineWidth: FolderArc.width, lineCap: .round))
-            .frame(width: radius * 2, height: radius * 2)
-            .rotationEffect(.degrees(-90))
+    /// Per folder of `folderOrder`, in pairs: where its run starts and ends, as
+    /// fractions of the way round.
+    private var folderTarget: AnimatableValues {
+        let found = Dictionary(spans.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var cursor = 0.0
+        var values: [Double] = []
+        for group in folderOrder {
+            if let span = found[group] {
+                values += [span.start, span.end]
+                cursor = span.end
+            } else {
+                // No time this week: an empty run where it would be.
+                let at = slices.firstIndex { $0.group == group }.map { i in
+                    Double(slices[..<i].reduce(0) { $0 + max(0, $1.minutes) }) / Double(max(total, 1))
+                } ?? cursor
+                values += [at, at]
+            }
+        }
+        return AnimatableValues(values: values)
+    }
+
+    private func folderArcs(radius: CGFloat) -> some View {
+        // Drawn from values that spring together, so a name follows its run round the
+        // ring and turns over in place at the side, rather than sliding across it.
+        FolderRing(animatableData: folderTarget, groups: folderOrder, names: groupNames,
+                   hoveredID: hoveredID, radius: radius)
+            // Bigger than the circle: the letters stand out past it, and a canvas
+            // cuts off what it draws beyond its own edges.
+            .frame(width: radius * 2 + 2 * FolderRing.overhang, height: radius * 2 + 2 * FolderRing.overhang)
+            .animation(Motion.chart, value: slices)
+            .allowsHitTesting(false)
     }
 
     // MARK: - Centre
@@ -282,46 +284,77 @@ private enum FolderArc {
     static let labelGap: CGFloat = 4
 }
 
-/// A short name set along a circle, centred at 12 o'clock (6 o'clock when upside down)
-/// and rotated into place by the caller — rotating keeps it on the circle while its arc
-/// animates. Each letter stands upright to the curve.
-private struct CurvedLabel: View {
-    let text: String
+/// The folder arcs round the donut: for each folder a thin line just outside its
+/// slices, broken round its name set along the circle. On the lower half the name turns
+/// over, so it still reads left to right.
+private struct FolderRing: View, Animatable {
+    /// Per folder, in pairs: where its run starts and ends, as fractions from 12 o'clock.
+    var animatableData: AnimatableValues
+    let groups: [UUID]
+    let names: [UUID: String]
+    let hoveredID: UUID?
     let radius: CGFloat
-    /// Set for a label on the lower half of the circle, so it reads left to right there.
-    var upsideDown = false
 
-    private static let font = NSFont.systemFont(ofSize: 9, weight: .medium)
-    private static let tracking: CGFloat = 0.6
-
-    private var advances: [CGFloat] {
-        text.map { char in
-            NSAttributedString(string: String(char), attributes: [.font: Self.font])
-                .size().width + Self.tracking
-        }
-    }
-
-    /// Length along the circle.
-    var width: CGFloat { advances.reduce(0, +) - Self.tracking }
+    private static let font = Font.system(size: 9, weight: .medium)
+    private static let tracking = 0.6
+    /// Room round the circle for the letters, which sit across it.
+    static let overhang: CGFloat = 12
 
     var body: some View {
-        let advances = advances
-        let chars = Array(text)
-        ZStack {
-            ForEach(chars.indices, id: \.self) { i in
-                let before = advances[..<i].reduce(0, +)
-                let along = before + advances[i] / 2 - width / 2
-                // Upside down it hangs from 6 o'clock, where a letter left as it is
-                // already has its top towards the centre, and left to right there
-                // runs anticlockwise.
-                Text(String(chars[i]))
-                    .font(Font(Self.font))
-                    .fixedSize()
-                    .offset(y: upsideDown ? radius : -radius)
-                    .rotationEffect(.radians(Double(along / radius) * (upsideDown ? -1 : 1)))
+        Canvas { context, size in
+            let centre = CGPoint(x: size.width / 2, y: size.height / 2)
+            let r = Double(radius)
+            let circumference = 2 * Double.pi * r
+            // Pulled in at both ends so the round caps finish level with the slices' edges.
+            let capPad = Double(FolderArc.width / 2 + 2) / circumference
+            // Fraction of the way round from 12 o'clock to an angle on screen.
+            func angle(_ f: Double) -> Double { f * 2 * .pi - .pi / 2 }
+            func point(_ a: Double) -> CGPoint {
+                CGPoint(x: centre.x + CGFloat(r * cos(a)), y: centre.y + CGFloat(r * sin(a)))
+            }
+
+            for (i, group) in groups.enumerated() {
+                let start = animatableData[2 * i], end = animatableData[2 * i + 1]
+                let from = start + capPad, to = end - capPad
+                guard to > from else { continue }
+                let ink = hoveredID == group ? Ink.secondary : Ink.muted
+                let name = names[group] ?? ""
+                let middle = (start + end) / 2
+                let flipped = middle > 0.25 && middle < 0.75
+
+                let letters = name.map { context.resolve(Text(String($0)).font(Self.font).foregroundStyle(ink)) }
+                let advances = letters.map { Double($0.measure(in: CGSize(width: 100, height: 100)).width) + Self.tracking }
+                let width = advances.reduce(0, +) - Self.tracking
+                // The arc breaks round the name, with a little air either side.
+                let half = (width / 2 + Double(FolderArc.labelGap)) / circumference
+                let fits = !name.isEmpty && end - start > 2 * (half + capPad + 0.01)
+
+                var pieces = [(from, to)]
+                if fits { pieces = [(from, middle - half), (middle + half, to)] }
+                for (p0, p1) in pieces where p1 > p0 {
+                    var line = Path()
+                    let steps = max(2, Int((p1 - p0) * circumference / 4))
+                    for k in 0...steps {
+                        let p = point(angle(p0 + (p1 - p0) * Double(k) / Double(steps)))
+                        if k == 0 { line.move(to: p) } else { line.addLine(to: p) }
+                    }
+                    context.stroke(line, with: .color(ink),
+                                   style: StrokeStyle(lineWidth: FolderArc.width, lineCap: .round))
+                }
+                guard fits else { continue }
+                // Each letter upright to the curve; upside down, left to right runs
+                // anticlockwise.
+                var along = -width / 2
+                for (letter, advance) in zip(letters, advances) {
+                    let a = angle(middle) + (along + advance / 2) / r * (flipped ? -1 : 1)
+                    var layer = context
+                    layer.translateBy(x: point(a).x, y: point(a).y)
+                    layer.rotate(by: .radians(flipped ? a - .pi / 2 : a + .pi / 2))
+                    layer.draw(letter, at: .zero)
+                    along += advance
+                }
             }
         }
-        .frame(width: radius * 2, height: radius * 2)
     }
 }
 

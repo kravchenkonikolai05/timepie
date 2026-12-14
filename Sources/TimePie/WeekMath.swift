@@ -104,13 +104,9 @@ enum Duration {
         return "\(h)h \(mins)m"
     }
 
-    /// Hours to one decimal, roughly: "~3,5h", "~2h" — in the user's own number style.
-    static func approxHours(minutes: Double) -> String {
-        let f = NumberFormatter()
-        f.numberStyle = .decimal
-        f.minimumFractionDigits = 0
-        f.maximumFractionDigits = 1
-        return "~\(f.string(from: NSNumber(value: max(0, minutes) / 60)) ?? "0")h"
+    /// Roughly, in hours and minutes to the nearest 5: "~3h 25m", "~2h", "~45m".
+    static func approx(minutes: Double) -> String {
+        "~" + format(minutes: Int((max(0, minutes) / 5).rounded()) * 5)
     }
 
     /// A running stopwatch: "12:34", or "1:02:15" once it passes an hour.

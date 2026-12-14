@@ -1,0 +1,116 @@
+--- a/Sources/TimePie/ActivityRow.swift	2026-12-13 22:40:12
++++ b/Sources/TimePie/ActivityRow.swift	2026-12-13 22:40:12
+@@ -3,10 +3,9 @@
+ 
+ /// One activity: identity carried by the colour dot, everything else in ink.
+ ///
+-/// Laid out as three zones — name, total, controls. The outer two both expand
+-/// equally, so the fixed-width total column lands dead centre of the window and
+-/// stays aligned across every row regardless of how long the names are. The controls
+-/// only show while the pointer is on the row.
++/// Laid out as name, controls, total and handle. The name takes what's left, so the
++/// fixed-width total column sits at the right edge and lines up on every row. The
++/// controls and the handle only show while the pointer is on the row.
+ struct ActivityRow: View {
+     let name: String
+     let colorSlot: Int
+@@ -58,16 +57,18 @@
+             nameZone
+                 .frame(maxWidth: .infinity, alignment: .leading)
+ 
++            // Out of sight until the pointer comes onto the row, so the list reads as
++            // names and times. A running timer keeps its stop button showing.
++            controlZone
++                .opacity(showsControls ? 1 : 0)
++
+             totalZone
+                 .frame(width: RowMetrics.totalColumnWidth)
+ 
+-            controlZone
+-                .frame(maxWidth: .infinity, alignment: .trailing)
+-                // Out of sight until the pointer comes onto the row, so the list reads
+-                // as names and times. A running timer keeps its stop button showing.
++            DragHandle(isDragging: isDragging, onChanged: onDragChanged, onEnded: onDragEnded)
+                 .opacity(showsControls ? 1 : 0)
+-                .animation(.easeOut(duration: 0.15), value: showsControls)
+         }
++        .animation(.easeOut(duration: 0.15), value: showsControls)
+         .onHover { pointerInside = $0 }
+         .padding(.vertical, 3)
+         .padding(.horizontal, 8)
+@@ -182,7 +183,7 @@
+         if editingHours {
+             TextField("", text: $hoursDraft)
+                 .textFieldStyle(.roundedBorder)
+-                .multilineTextAlignment(.center)
++                .multilineTextAlignment(.trailing)
+                 .focused($hoursFocused)
+                 .onAppear { hoursFocused = true }
+                 .onSubmit(commitHours)
+@@ -197,7 +198,8 @@
+                 // Rolls to the new value when time is added, so the click visibly lands.
+                 .contentTransition(.numericText(value: Double(minutes)))
+                 .foregroundStyle(minutes == 0 ? Ink.muted : Ink.secondary)
+-                .frame(maxWidth: .infinity, minHeight: 22)
++                .padding(.horizontal, 6)
++                .frame(maxWidth: .infinity, minHeight: 22, alignment: .trailing)
+                 // Without this the number gives no sign it can be typed into.
+                 .background(
+                     RoundedRectangle(cornerRadius: 5)
+@@ -233,10 +235,6 @@
+                 scrubbing = amount != nil
+                 onPreviewAdd(amount)
+             }, onCommit: onAdd)
+-                // Shows above the timer button rather than over the next row.
+-                .zIndex(1)
+-
+-            DragHandle(isDragging: isDragging, onChanged: onDragChanged, onEnded: onDragEnded)
+         }
+     }
+ 
+@@ -274,7 +272,7 @@
+ 
+ /// Shared by task and folder rows so the columns line up.
+ enum RowMetrics {
+-    static let totalColumnWidth: CGFloat = 96
++    static let totalColumnWidth: CGFloat = 80
+     static let spacing: CGFloat = 2
+     /// How far a folder's tasks sit in from the left, and where its line runs.
+     static let folderIndent: CGFloat = 16
+--- a/Sources/TimePie/FolderRow.swift	2026-12-13 22:40:12
++++ b/Sources/TimePie/FolderRow.swift	2026-12-13 22:40:12
+@@ -3,7 +3,7 @@
+ /// A folder's header: click it to hide or show the tasks beneath it. It has no colour
+ /// or time of its own, so the total is its tasks' for the week and isn't editable.
+ ///
+-/// Same three zones as `ActivityRow`, so the total column lines up with the tasks'.
++/// Laid out like `ActivityRow`, so the total column lines up with the tasks'.
+ struct FolderRow: View {
+     let name: String
+     let taskCount: Int
+@@ -23,6 +23,8 @@
+     let onDragEnded: () -> Void
+ 
+     @State private var editingName = false
++    /// The pointer is over this row, which shows its drag handle.
++    @State private var pointerInside = false
+     @State private var nameDraft = ""
+     @FocusState private var nameFocused: Bool
+     @Environment(\.endEditing) private var endEditing
+@@ -36,11 +38,14 @@
+                 .monospacedDigit()
+                 .contentTransition(.numericText(value: Double(minutes)))
+                 .foregroundStyle(minutes == 0 ? Ink.muted : Ink.secondary)
+-                .frame(width: RowMetrics.totalColumnWidth, height: 22)
++                .padding(.horizontal, 6)
++                .frame(width: RowMetrics.totalColumnWidth, height: 22, alignment: .trailing)
+ 
+             DragHandle(isDragging: isDragging, onChanged: onDragChanged, onEnded: onDragEnded)
+-                .frame(maxWidth: .infinity, alignment: .trailing)
++                .opacity(pointerInside || isDragging ? 1 : 0)
+         }
++        .animation(.easeOut(duration: 0.15), value: pointerInside || isDragging)
++        .onHover { pointerInside = $0 }
+         .padding(.vertical, 3)
+         .padding(.horizontal, 8)
+         .rowChrome(isHovered: isHovered || isDropTarget, isDragging: isDragging)

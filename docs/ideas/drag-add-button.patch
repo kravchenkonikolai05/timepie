@@ -1,0 +1,351 @@
+diff --git a/Sources/TimePie/ActivityRow.swift b/Sources/TimePie/ActivityRow.swift
+index 8b4f7c7..947157b 100644
+--- a/Sources/TimePie/ActivityRow.swift
++++ b/Sources/TimePie/ActivityRow.swift
+@@ -5,7 +5,8 @@ import SwiftUI
+ ///
+ /// Laid out as three zones — name, total, controls. The outer two both expand
+ /// equally, so the fixed-width total column lands dead centre of the window and
+-/// stays aligned across every row regardless of how long the names are.
++/// stays aligned across every row regardless of how long the names are. The controls
++/// only show while the pointer is on the row.
+ struct ActivityRow: View {
+     let name: String
+     let colorSlot: Int
+@@ -24,7 +25,11 @@ struct ActivityRow: View {
+     /// two activities wear the same colour.
+     let takenSlots: Set<Int>
+ 
++    /// Time added from the row's button; below zero it takes time away.
+     let onAdd: (Int) -> Void
++    /// The amount the add button is being dragged to, so the chart can show it first;
++    /// nil when it's let go.
++    var onPreviewAdd: (Int?) -> Void = { _ in }
+     /// The typed value is the activity's *week total*; the caller writes the difference.
+     let onSetTotal: (Int) -> Void
+     let onToggleTimer: () -> Void
+@@ -41,6 +46,9 @@ struct ActivityRow: View {
+     @State private var nameDraft = ""
+     @State private var pickingColor = false
+     @State private var showingColorWindow = false
++    /// The pointer is over this row itself (the chart's hover doesn't count).
++    @State private var pointerInside = false
++    @State private var scrubbing = false
+     @FocusState private var hoursFocused: Bool
+     @FocusState private var nameFocused: Bool
+     @Environment(\.endEditing) private var endEditing
+@@ -55,7 +63,12 @@ struct ActivityRow: View {
+ 
+             controlZone
+                 .frame(maxWidth: .infinity, alignment: .trailing)
++                // Out of sight until the pointer comes onto the row, so the list reads
++                // as names and times. A running timer keeps its stop button showing.
++                .opacity(showsControls ? 1 : 0)
++                .animation(.easeOut(duration: 0.15), value: showsControls)
+         }
++        .onHover { pointerInside = $0 }
+         .padding(.vertical, 3)
+         .padding(.horizontal, 8)
+         .overlay(alignment: .leading) {
+@@ -198,6 +211,10 @@ struct ActivityRow: View {
+         }
+     }
+ 
++    private var showsControls: Bool {
++        pointerInside || isRunning || isDragging || scrubbing || editingHours
++    }
++
+     private var controlZone: some View {
+         HStack(spacing: 6) {
+             Button(action: onToggleTimer) {
+@@ -212,13 +229,12 @@ struct ActivityRow: View {
+             .buttonStyle(.plain)
+             .help(isRunning ? "Stop and log this session" : "Start a timer")
+ 
+-            Group {
+-                Button("+30m") { onAdd(30) }
+-                Button("+1h") { onAdd(60) }
+-            }
+-            .buttonStyle(.bordered)
+-            .buttonBorderShape(.capsule)
+-            .controlSize(.small)
++            ScrubAddButton(onPreview: { amount in
++                scrubbing = amount != nil
++                onPreviewAdd(amount)
++            }, onCommit: onAdd)
++                // Shows above the timer button rather than over the next row.
++                .zIndex(1)
+ 
+             DragHandle(isDragging: isDragging, onChanged: onDragChanged, onEnded: onDragEnded)
+         }
+@@ -436,3 +452,183 @@ struct AddActivityField: View {
+         focused = false
+     }
+ }
++
++/// "‹ +30m ›": a click adds half an hour; dragging sideways picks any amount first, in
++/// steps of 5 minutes or, with ⌥ held, of 1. A quick flick moves in half hours instead,
++/// so 1h30 is one flick, with a tick on the trackpad at each. Past zero it takes time
++/// away. While it's held, a ruler above it moves with the amount.
++struct ScrubAddButton: View {
++    let onPreview: (Int?) -> Void
++    let onCommit: (Int) -> Void
++
++    static let defaultAmount = 30
++    /// Points of travel per minute, and with ⌥ held.
++    private static let pointsPerMinute: CGFloat = 0.8
++    private static let finePointsPerMinute: CGFloat = 3
++    private static let range = -480...480
++
++    @State private var amount: Int?
++    @State private var moved = false
++    /// Where the current stretch of the drag started, and the amount there. Moved on
++    /// when ⌥ is pressed or let go, so the amount doesn't jump with the change of scale.
++    @State private var anchorX: CGFloat = 0
++    @State private var anchorAmount = 0
++    @State private var fine = false
++    /// Snapping to half hours after a fast move. It stays on as the hand slows to a
++    /// stop, so the amount doesn't slip off the half hour, and ends after a few points
++    /// of slow, deliberate movement.
++    @State private var coarse = false
++    @State private var lastX: CGFloat = 0
++    @State private var slowTravel: CGFloat = 0
++    @State private var hovering = false
++
++    /// Points a second above which a move counts as fast, and below which as slow.
++    private static let fastSpeed: CGFloat = 250
++    private static let slowSpeed: CGFloat = 80
++    /// Slow travel that hands back the 5-minute steps.
++    private static let slowTravelToFine: CGFloat = 12
++
++    var body: some View {
++        let shown = amount ?? Self.defaultAmount
++        HStack(spacing: 3) {
++            Text("‹").offset(x: hovering || amount != nil ? -1.5 : 0)
++                .foregroundStyle(Ink.muted)
++            Text(label(shown))
++                .monospacedDigit()
++                .foregroundStyle(shown < 0 ? Color.red : Ink.primary)
++                .contentTransition(.numericText(value: Double(shown)))
++                .frame(minWidth: 40)
++            Text("›").offset(x: hovering || amount != nil ? 1.5 : 0)
++                .foregroundStyle(Ink.muted)
++        }
++        .font(.system(size: 11, weight: .medium))
++        .lineLimit(1)
++        .fixedSize()
++        .padding(.horizontal, 7)
++        .frame(height: 20)
++        .background(Capsule().fill(Color.primary.opacity(hovering || amount != nil ? 0.13 : 0.08)))
++        .animation(Motion.snappy, value: hovering)
++        .overlay(alignment: .top) {
++            if amount != nil && moved {
++                Ruler(amount: shown, pointsPerMinute: fine ? Self.finePointsPerMinute : Self.pointsPerMinute)
++                    .frame(width: 160, height: 14)
++                    .offset(y: -18)
++                    .allowsHitTesting(false)
++                    .transition(.opacity)
++            }
++        }
++        .contentShape(Capsule())
++        .sensoryFeedback(.alignment, trigger: amount) { old, new in
++            coarse && old != nil && new != nil
++        }
++        .onHover { hovering = $0 }
++        .modifier(ResizeCursor())
++        .gesture(
++            DragGesture(minimumDistance: 0, coordinateSpace: .global)
++                .onChanged(changed)
++                .onEnded { _ in ended() }
++        )
++        .help("Click to add 30 minutes. Drag sideways to pick the time, ⌥ for single minutes.")
++    }
++
++    private func label(_ minutes: Int) -> String {
++        minutes == 0 ? "0m" : (minutes < 0 ? "−" : "+") + Duration.format(minutes: abs(minutes))
++    }
++
++    private func changed(_ value: DragGesture.Value) {
++        let x = value.location.x
++        let option = NSEvent.modifierFlags.contains(.option)
++        if amount == nil {
++            amount = Self.defaultAmount
++            anchorX = x
++            anchorAmount = Self.defaultAmount
++            fine = option
++            moved = false
++            coarse = false
++            lastX = x
++            slowTravel = 0
++        }
++        let speed = abs(value.velocity.width)
++        if speed > Self.fastSpeed {
++            coarse = true
++            slowTravel = 0
++        } else if coarse, speed < Self.slowSpeed {
++            slowTravel += abs(x - lastX)
++            if slowTravel > Self.slowTravelToFine {
++                // Back to fine steps from where it is, without a jump.
++                coarse = false
++                anchorX = x
++                anchorAmount = amount ?? Self.defaultAmount
++            }
++        }
++        lastX = x
++        if !moved {
++            guard abs(value.translation.width) > 3 else { return }
++            withAnimation(Motion.snappy) { moved = true }
++        }
++        if option != fine {
++            anchorX = x
++            anchorAmount = amount ?? Self.defaultAmount
++            fine = option
++        }
++        let perMinute = fine ? Self.finePointsPerMinute : Self.pointsPerMinute
++        let step = fine ? 1 : coarse ? 30 : 5
++        let raw = Double(anchorAmount) + Double((x - anchorX) / perMinute)
++        let stepped = Int((raw / Double(step)).rounded()) * step
++        let next = min(max(stepped, Self.range.lowerBound), Self.range.upperBound)
++        if next != amount {
++            amount = next
++            onPreview(next)
++        }
++    }
++
++    private func ended() {
++        let final = moved ? (amount ?? 0) : Self.defaultAmount
++        withAnimation(Motion.snappy) {
++            amount = nil
++            moved = false
++        }
++        onPreview(nil)
++        if final != 0 { onCommit(final) }
++    }
++}
++
++/// Tick marks every 5 minutes (every minute with ⌥), longer each half hour, sliding
++/// under a fixed needle as the amount changes.
++private struct Ruler: View {
++    let amount: Int
++    let pointsPerMinute: CGFloat
++
++    var body: some View {
++        Canvas { context, size in
++            let mid = size.width / 2
++            let every = pointsPerMinute >= 2 ? 1 : 5
++            let reach = Int(mid / pointsPerMinute) + every
++            var minute = (amount - reach) / every * every
++            while minute <= amount + reach {
++                let x = mid + CGFloat(minute - amount) * pointsPerMinute
++                let long = minute % 30 == 0
++                let mark = Path(CGRect(x: x - 0.5, y: size.height - (long ? 10 : 5), width: 1, height: long ? 10 : 5))
++                context.fill(mark, with: .color(minute == 0 ? Ink.secondary : Ink.muted))
++                minute += every
++            }
++            context.fill(Path(roundedRect: CGRect(x: mid - 1, y: 0, width: 2, height: size.height), cornerRadius: 1),
++                         with: .color(Ink.primary))
++        }
++        // Fades out at both ends.
++        .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.25),
++                                     .init(color: .black, location: 0.75), .init(color: .clear, location: 1)],
++                             startPoint: .leading, endPoint: .trailing))
++    }
++}
++
++/// A left-right arrow over the add button, the way macOS marks a value you can drag.
++private struct ResizeCursor: ViewModifier {
++    func body(content: Content) -> some View {
++        if #available(macOS 15, *) {
++            content.pointerStyle(.columnResize)
++        } else {
++            content
++        }
++    }
++}
+--- a/Sources/TimePie/ContentView.swift	2026-12-13 22:41:18
++++ b/Sources/TimePie/ContentView.swift	2026-12-13 22:41:09
+@@ -394,7 +394,7 @@
+     private var chart: some View {
+         let slices = slices(), caption = dayAverageCaption, names = folderNames
+         return HoverReader(hover: hover) { hover in
+-            DonutChart(slices: slices, hoveredID: hover.id, caption: caption,
++            DonutChart(slices: hover.applyPreview(to: slices), hoveredID: hover.id, caption: caption,
+                        showsFolders: true,
+                        groupNames: names,
+                        onHover: { hover.id = $0 })
+@@ -441,7 +441,7 @@
+         let panelWidth = width - tasks - 2 * WideLayout.margin
+         return VStack(spacing: 0) {
+             HoverReader(hover: hover) { [slices = slices(), caption = dayAverageCaption, names = folderNames] hover in
+-                WeekStripe(slices: slices, progress: p, width: inner, hoveredID: hover.id,
++                WeekStripe(slices: hover.applyPreview(to: slices), progress: p, width: inner, hoveredID: hover.id,
+                            caption: caption, groupNames: names,
+                            onHover: { hover.id = $0 })
+             }
+@@ -636,7 +636,7 @@
+             FolderRow(
+                 name: folder.name,
+                 taskCount: tasks.count,
+-                minutes: tasks.reduce(0) { $0 + max(0, weekMinutes[$1.id] ?? 0) },
++                minutes: tasks.reduce(0) { $0 + hover.minutes(max(0, weekMinutes[$1.id] ?? 0), for: $1.id) },
+                 isCollapsed: folder.collapsed,
+                 isHovered: isHighlighted(folder.id, hoveredID: hoveredID),
+                 isDragging: drag?.id == folder.id,
+@@ -658,7 +658,7 @@
+             ActivityRow(
+                 name: activity.name,
+                 colorSlot: activity.colorSlot,
+-                minutes: weekMinutes[activity.id] ?? 0,
++                minutes: hover.minutes(weekMinutes[activity.id] ?? 0, for: activity.id),
+                 isHovered: isHighlighted(activity.id, hoveredID: hoveredID),
+                 isDragging: drag?.id == activity.id,
+                 // A lifted task shows the line when it would land in a folder.
+@@ -670,9 +670,18 @@
+                 takenSlots: Set(activities.map(\.colorSlot)),
+                 onAdd: { minutes in
+                     withAnimation(motion(Motion.snappy)) {
+-                        store.add(minutes: minutes, to: activity.id, on: loggingDay)
++                        if minutes >= 0 {
++                            store.add(minutes: minutes, to: activity.id, on: loggingDay)
++                        } else {
++                            // Taking time away lowers the week's total, the way typing it does.
++                            store.setTotal(max(0, (weekMinutes[activity.id] ?? 0) + minutes), for: activity.id,
++                                           weekStart: viewedWeek, weekEnd: weekEnd, on: loggingDay)
++                        }
+                     }
+                 },
++                onPreviewAdd: { [hover] amount in
++                    hover.preview = amount.map { Hover.AddPreview(id: activity.id, minutes: $0) }
++                },
+                 onSetTotal: {
+                     store.setTotal($0, for: activity.id,
+                                    weekStart: viewedWeek, weekEnd: weekEnd, on: loggingDay)
+@@ -971,6 +980,28 @@
+ @Observable
+ final class Hover {
+     var id: UUID?
++    /// Time being picked on a row's add button, shown in the chart before it's added.
++    var preview: AddPreview?
++
++    struct AddPreview: Equatable {
++        let id: UUID
++        let minutes: Int
++    }
++
++    /// The slices with the time being picked already in them.
++    func applyPreview(to slices: [Slice]) -> [Slice] {
++        guard let preview else { return slices }
++        return slices.map { slice in
++            guard slice.id == preview.id else { return slice }
++            return Slice(id: slice.id, name: slice.name, minutes: max(0, slice.minutes + preview.minutes),
++                         colorSlot: slice.colorSlot, group: slice.group)
++        }
++    }
++
++    /// A task's time with the time being picked for it.
++    func minutes(_ base: Int, for id: UUID) -> Int {
++        preview?.id == id ? max(0, base + preview!.minutes) : base
++    }
+ }
+ 
+ /// Reads the hover in its own body, so a change redraws only what it holds.

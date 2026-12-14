@@ -58,10 +58,13 @@ struct WeekStripe: View, Animatable {
         VStack(alignment: .leading, spacing: 0) {
             // The hover springs from slice to slice: the hovered one lifts while the
             // rest fold down to the bottom edge, as one animation.
-            FocusDriver(animatableData: focusTarget) { focus in
-                Canvas { context, size in draw(in: &context, size: size, focus: focus) }
+            // A new week springs too: each slice grows or shrinks to its new share
+            // instead of jumping there.
+            FocusDriver(animatableData: target) { values in
+                Canvas { context, size in draw(in: &context, size: size, pieces: pieces(values)) }
             }
             .animation(reduceMotion ? nil : Motion.snappy, value: hoveredID)
+            .animation(reduceMotion ? nil : Motion.chart, value: slices)
                 .frame(height: lerp(Self.donutHeight, Self.stripeHeight, e * e))
                 .onContinuousHover { phase in
                     guard p > 0.98, let onHover else { return }
@@ -106,6 +109,7 @@ struct WeekStripe: View, Animatable {
         .monospacedDigit()
         .lineLimit(1)
         .animation(reduceMotion ? nil : Motion.snappy, value: hoveredID)
+        .animation(reduceMotion ? nil : Motion.chart, value: total)
     }
 
     private func detail(name: String, minutes: Int, colorSlot: Int?) -> some View {
@@ -178,29 +182,44 @@ struct WeekStripe: View, Animatable {
         return slice.id == hoveredID || slice.group == hoveredID
     }
 
-    private func opacity(for slice: Slice) -> Double {
-        hoveredID == nil || isLifted(slice) ? 1 : 0.4
-    }
-
     /// Below this the arc bows by less than a third of a point across a full-width window:
     /// it's drawn as the finished stripe. Close to straight, its circle grows huge, and
     /// one that size drew nothing at all, which blinked at the end of the change.
     private static let flatSpan = 0.002
 
-    /// Per slice of `shown`, in pairs: how far it's lifted, and how far it's folded
-    /// down, each 0 or 1 here and in between while they spring.
-    private var focusTarget: AnimatableValues {
-        AnimatableValues(values: shown.flatMap { slice -> [Double] in
+    /// A slice part way through a change: its minutes, how far it's lifted and how far
+    /// it's folded down, each in between while they spring.
+    private struct Piece {
+        let slice: Slice
+        let minutes: Double
+        let lift: Double
+        let fold: Double
+    }
+
+    /// Per slice of `slices` (every task, so a new week keeps the same places), in
+    /// threes: its minutes, lifted (0 or 1) and folded down (0 or 1).
+    private var target: AnimatableValues {
+        AnimatableValues(values: slices.flatMap { slice -> [Double] in
             let lifted = isLifted(slice)
-            return [lifted ? 1 : 0, hoveredID != nil && !lifted ? 1 : 0]
+            return [Double(max(0, slice.minutes)), lifted ? 1 : 0, hoveredID != nil && !lifted ? 1 : 0]
         })
     }
 
-    private func draw(in context: inout GraphicsContext, size: CGSize, focus: AnimatableValues) {
+    /// The slices as they are mid-animation, without the ones that have no time.
+    private func pieces(_ v: AnimatableValues) -> [Piece] {
+        slices.indices.compactMap { i in
+            let minutes = v[3 * i]
+            guard minutes > 0.01 else { return nil }
+            return Piece(slice: slices[i], minutes: minutes, lift: v[3 * i + 1], fold: v[3 * i + 2])
+        }
+    }
+
+    private func draw(in context: inout GraphicsContext, size: CGSize, pieces: [Piece]) {
         if p >= 0.999 || 2 * Double.pi * pow(1 - Double(e), 1.5) < Self.flatSpan {
-            drawBar(in: &context, size: size, focus: focus)
+            drawBar(in: &context, size: size, pieces: pieces)
             return
         }
+        let total = pieces.reduce(0) { $0 + $1.minutes }
         let (a, top, scale) = arc(in: size)
         // Shrinks about its top centre, so the arc keeps its place under the toolbar.
         context.translateBy(x: size.width / 2, y: top)
@@ -208,7 +227,7 @@ struct WeekStripe: View, Animatable {
         context.translateBy(x: -size.width / 2, y: -top)
 
         let style = StrokeStyle(lineWidth: a.thickness)
-        guard total > 0 else {
+        guard total > 0.01 else {
             context.stroke(arcPath(a, from: a.start, to: a.start + a.span),
                            with: .color(.secondary.opacity(0.2)), style: style)
             return
@@ -216,22 +235,22 @@ struct WeekStripe: View, Animatable {
 
         let gap = Double(Self.gap / a.radius)
         var angle = a.start
-        for slice in shown {
-            let sweep = a.span * Double(slice.minutes) / Double(total)
-            context.opacity = opacity(for: slice)
+        for piece in pieces {
+            let sweep = a.span * piece.minutes / total
+            context.opacity = 1 - 0.6 * piece.fold
             fillSegment(a, from: angle + gap / 2, to: angle + sweep - gap / 2,
-                        thickness: isLifted(slice) ? a.thickness + 4 : a.thickness,
-                        color: Palette.color(slot: slice.colorSlot), in: &context)
+                        thickness: a.thickness + 4 * CGFloat(piece.lift),
+                        color: Palette.color(slot: piece.slice.colorSlot), in: &context)
             angle += sweep
         }
 
-        drawArcFolders(a, in: &context)
+        drawArcFolders(a, pieces: pieces, total: total, in: &context)
 
         // The total in the middle of the donut, fading as it opens.
         let fade = max(0, 1 - Double(e) * 3)
         if fade > 0 {
             context.opacity = fade
-            let text = context.resolve(Text(Duration.format(minutes: total))
+            let text = context.resolve(Text(Duration.format(minutes: Int(total.rounded())))
                 .font(.system(size: 32, weight: .semibold, design: .rounded)))
             context.draw(text, at: a.centre)
             // The day's average hung under it, where the donut has it.
@@ -263,18 +282,18 @@ struct WeekStripe: View, Animatable {
     /// Each folder's line along the arc: the donut's, broken round the name set along
     /// it, moving out to where the stripe's lies above the bar. The curved name fades as
     /// the ring opens; the stripe's, on the line at its left end, fades in toward the end.
-    private func drawArcFolders(_ a: Arc, in context: inout GraphicsContext) {
-        guard total > 0 else { return }
+    private func drawArcFolders(_ a: Arc, pieces: [Piece], total: Double, in context: inout GraphicsContext) {
+        guard total > 0.01 else { return }
         var runs: [(group: UUID, start: Double, end: Double, fraction: Double)] = []
-        var angle = a.start, minutes = 0
-        for slice in shown {
-            let sweep = a.span * Double(slice.minutes) / Double(total)
-            defer { angle += sweep; minutes += slice.minutes }
-            guard let group = slice.group else { continue }
+        var angle = a.start, minutes = 0.0
+        for piece in pieces {
+            let sweep = a.span * piece.minutes / total
+            defer { angle += sweep; minutes += piece.minutes }
+            guard let group = piece.slice.group else { continue }
             if let last = runs.last, last.group == group, abs(last.end - angle) < 1e-9 {
                 runs[runs.count - 1].end = angle + sweep
             } else {
-                runs.append((group, angle, angle + sweep, Double(minutes) / Double(total)))
+                runs.append((group, angle, angle + sweep, minutes / total))
             }
         }
         let radius = Double(a.radius + a.thickness / 2 + lerp(Self.folderOffset0, Self.folderOffset1, e))
@@ -395,9 +414,10 @@ struct WeekStripe: View, Animatable {
 
     /// The finished stripe: straight slices, each named inside when it's wide enough,
     /// and each folder's run marked by a line above it with the folder's name.
-    private func drawBar(in context: inout GraphicsContext, size: CGSize, focus: AnimatableValues) {
+    private func drawBar(in context: inout GraphicsContext, size: CGSize, pieces: [Piece]) {
         let y = Self.labelBand, thickness = Self.barThickness
-        if total == 0 {
+        let total = pieces.reduce(0) { $0 + $1.minutes }
+        if total <= 0.01 {
             let rect = CGRect(x: 0, y: y, width: size.width, height: thickness)
             context.fill(Path(roundedRect: rect, cornerRadius: 6, style: .continuous),
                          with: .color(.secondary.opacity(0.2)))
@@ -406,13 +426,14 @@ struct WeekStripe: View, Animatable {
         var x: CGFloat = 0
         // Where each slice sits at rest, for the folder lines: they stay put.
         var frames: [(Slice, CGRect)] = []
-        for slice in shown {
-            let w = size.width * CGFloat(slice.minutes) / CGFloat(total)
-            frames.append((slice, CGRect(x: x + Self.gap / 2, y: y, width: max(0, w - Self.gap), height: thickness)))
+        for piece in pieces {
+            let w = size.width * CGFloat(piece.minutes / total)
+            frames.append((piece.slice, CGRect(x: x + Self.gap / 2, y: y, width: max(0, w - Self.gap), height: thickness)))
             x += w
         }
-        for (i, (slice, rest)) in frames.enumerated() {
-            let lift = CGFloat(focus[2 * i]) * 2, fold = CGFloat(focus[2 * i + 1])
+        for (piece, (slice, rest)) in zip(pieces, frames) {
+            guard rest.width > 0.5 else { continue }
+            let lift = CGFloat(piece.lift) * 2, fold = CGFloat(piece.fold)
             // Folded, a slice keeps its bottom edge and flattens to a thin band.
             let height = thickness - (thickness - Self.foldedThickness) * fold
             let rect = CGRect(x: rest.minX, y: y + thickness - height - lift,
@@ -425,8 +446,11 @@ struct WeekStripe: View, Animatable {
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Self.isLight(color) ? Color.black.opacity(0.75) : .white))
             // The name goes before the slice is too flat to hold it.
-            if fold < 0.5, name.measure(in: rest.size).width + 16 < rect.width {
-                context.opacity = Double(1 - 2 * fold)
+            // Faded in and out as the slice grows past or shrinks under its name's width,
+            // so a new week doesn't make names pop.
+            let room = Double((rect.width - name.measure(in: rest.size).width - 16) / 12)
+            if fold < 0.5, room > 0 {
+                context.opacity = Double(1 - 2 * fold) * min(1, room)
                 context.draw(name, at: CGPoint(x: rect.midX, y: rect.midY))
             }
         }
@@ -452,14 +476,18 @@ struct WeekStripe: View, Animatable {
             let name = context.resolve(Text(groupNames[run.group] ?? "")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(ink))
-            let measured = name.measure(in: CGSize(width: run.rect.width, height: 20))
-            var lineStart = run.rect.minX + 2
-            if measured.width + 12 < run.rect.width {
-                // The name opens the line, which starts after it.
-                let x = run.rect.minX + 6 + measured.width / 2
-                context.draw(name, at: CGPoint(x: x, y: lineY))
-                lineStart = x + measured.width / 2 + 4
+            let measured = name.measure(in: CGSize(width: 1000, height: 20))
+            // The name opens the line, which starts after it. It fades in and out as the
+            // run grows past or shrinks under it, and the line grows into its place,
+            // so the name never jumps while the week changes.
+            let reveal = min(1, max(0, (run.rect.width - measured.width - 12) / 16))
+            let x = run.rect.minX + 6 + measured.width / 2
+            if reveal > 0 {
+                var layer = context
+                layer.opacity *= Double(reveal)
+                layer.draw(name, at: CGPoint(x: x, y: lineY))
             }
+            let lineStart = run.rect.minX + 2 + (x + measured.width / 2 + 4 - run.rect.minX - 2) * reveal
             var line = Path()
             line.move(to: CGPoint(x: lineStart, y: lineY))
             line.addLine(to: CGPoint(x: run.rect.maxX - 2, y: lineY))

@@ -10,7 +10,9 @@ struct ContentView: View {
     @State private var viewedWeek = WeekMath.weekStart(for: Date())
     /// Today, kept up to date so a window left open overnight moves on with the date.
     @State private var today = WeekMath.startOfDay(Date())
-    @State private var hoveredID: UUID?
+    /// The row, slice or folder under the pointer. Kept apart from the window's own state,
+    /// so a hover redraws only the chart and the rows, not the whole window.
+    @State private var hover = Hover()
     /// Your friends' weeks in place of your own chart and rows.
     /// TIMEPIE_SHOW_FRIENDS opens on it, for a test run.
     @State private var showingFriends = ProcessInfo.processInfo.environment["TIMEPIE_SHOW_FRIENDS"] != nil
@@ -390,11 +392,14 @@ struct ContentView: View {
     // MARK: - Chart
 
     private var chart: some View {
-        DonutChart(slices: slices(), hoveredID: hoveredID, caption: dayAverageCaption,
-                   showsFolders: true,
-                   groupNames: folderNames,
-                   onHover: { hoveredID = $0 })
-            .frame(height: 240)
+        let slices = slices(), caption = dayAverageCaption, names = folderNames
+        return HoverReader(hover: hover) { hover in
+            DonutChart(slices: slices, hoveredID: hover.id, caption: caption,
+                       showsFolders: true,
+                       groupNames: names,
+                       onHover: { hover.id = $0 })
+        }
+        .frame(height: 240)
     }
 
     private var folderNames: [UUID: String] {
@@ -435,9 +440,11 @@ struct ContentView: View {
         // The panel takes what the list leaves; the list's own margin is the gap between them.
         let panelWidth = width - tasks - 2 * WideLayout.margin
         return VStack(spacing: 0) {
-            WeekStripe(slices: slices(), progress: p, width: inner, hoveredID: hoveredID,
-                       caption: dayAverageCaption, groupNames: folderNames,
-                       onHover: { hoveredID = $0 })
+            HoverReader(hover: hover) { [slices = slices(), caption = dayAverageCaption, names = folderNames] hover in
+                WeekStripe(slices: slices, progress: p, width: inner, hoveredID: hover.id,
+                           caption: caption, groupNames: names,
+                           onHover: { hover.id = $0 })
+            }
                 .padding(.horizontal, WideLayout.margin)
                 .padding(.top, 12)
             HStack(alignment: .top, spacing: 0) {
@@ -560,10 +567,15 @@ struct ContentView: View {
 
     private var rows: some View {
         let rows = visibleRows()
+        // Logged time only: a running session lands in one step when it's stopped.
+        // Worked out once here, not again in each row every time the hover moves.
+        let weekMinutes = store.minutesByActivity(from: viewedWeek, to: weekEnd)
         return VStack(spacing: RowMetrics.spacing) {
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                 let isDragged = drag?.id == row.id
-                rowView(row, at: index)
+                HoverReader(hover: hover) { hover in
+                    rowView(row, at: index, hover: hover, weekMinutes: weekMinutes)
+                }
                     // Picked up on press: the row rises a touch before it moves.
                     .scaleEffect(isDragged && !reduceMotion ? 1.02 : 1)
                     .animation(motion(Motion.snappy), value: isDragged)
@@ -581,9 +593,9 @@ struct ContentView: View {
                         // Only clear our own highlight: the next row may already
                         // have taken it when this one reports the exit.
                         if inside {
-                            hoveredID = row.id
-                        } else if hoveredID == row.id {
-                            hoveredID = nil
+                            hover.id = row.id
+                        } else if hover.id == row.id {
+                            hover.id = nil
                         }
                     }
                     .padding(.vertical, -RowMetrics.spacing / 2)
@@ -612,20 +624,21 @@ struct ContentView: View {
 
     /// While dragging, the highlight stays on the lifted row rather than flickering
     /// across the rows it passes.
-    private func isHighlighted(_ id: UUID) -> Bool {
+    private func isHighlighted(_ id: UUID, hoveredID: UUID?) -> Bool {
         drag.map { $0.id == id } ?? (hoveredID == id)
     }
 
     @ViewBuilder
-    private func rowView(_ row: Row, at index: Int) -> some View {
+    private func rowView(_ row: Row, at index: Int, hover: Hover, weekMinutes: [UUID: Int]) -> some View {
+        let hoveredID = hover.id
         switch row {
         case .folder(let folder, let tasks):
             FolderRow(
                 name: folder.name,
                 taskCount: tasks.count,
-                minutes: tasks.reduce(0) { $0 + max(0, minutes(for: $1)) },
+                minutes: tasks.reduce(0) { $0 + max(0, weekMinutes[$1.id] ?? 0) },
                 isCollapsed: folder.collapsed,
-                isHovered: isHighlighted(folder.id),
+                isHovered: isHighlighted(folder.id, hoveredID: hoveredID),
                 isDragging: drag?.id == folder.id,
                 isDropTarget: drag?.into == folder.id,
                 runningSeconds: folder.collapsed
@@ -645,8 +658,8 @@ struct ContentView: View {
             ActivityRow(
                 name: activity.name,
                 colorSlot: activity.colorSlot,
-                minutes: minutes(for: activity),
-                isHovered: isHighlighted(activity.id),
+                minutes: weekMinutes[activity.id] ?? 0,
+                isHovered: isHighlighted(activity.id, hoveredID: hoveredID),
                 isDragging: drag?.id == activity.id,
                 // A lifted task shows the line when it would land in a folder.
                 inFolder: (drag?.id == activity.id
@@ -818,13 +831,6 @@ struct ContentView: View {
 
     // MARK: - Derived data
 
-    /// Logged time only. A running session stays out of the chart and the totals until
-    /// it's stopped, then lands in one animated step — the row's stopwatch is where
-    /// it counts up in the meantime.
-    private func minutes(for activity: Activity) -> Int {
-        store.minutes(activityID: activity.id, from: viewedWeek, to: weekEnd)
-    }
-
     private var weekTotalMinutes: Int {
         store.totalMinutes(from: viewedWeek, to: weekEnd)
     }
@@ -841,16 +847,17 @@ struct ContentView: View {
             let past = store.totalMinutes(from: viewedWeek, to: today)
             average = max(average, Double(past) / Double(days - 1))
         }
-        return Duration.approxHours(minutes: average)
+        return Duration.approx(minutes: average)
     }
 
     /// Every activity, not just this week's: the chart keeps the same slices from week
     /// to week (the ones without time there are empty), so flipping weeks animates.
     private func slices() -> [Slice] {
         let known = Set(store.folders.map(\.id))
+        let weekMinutes = store.minutesByActivity(from: viewedWeek, to: weekEnd)
         return store.orderedActivities.map {
             Slice(id: $0.id, name: $0.name,
-                  minutes: max(0, minutes(for: $0)), colorSlot: $0.colorSlot,
+                  minutes: max(0, weekMinutes[$0.id] ?? 0), colorSlot: $0.colorSlot,
                   group: $0.folderID.flatMap { known.contains($0) ? $0 : nil })
         }
     }
@@ -958,4 +965,17 @@ private final class FullScreenWatch {
             }
         }
     }
+}
+
+/// What the pointer is over, shared by the chart and the rows.
+@Observable
+final class Hover {
+    var id: UUID?
+}
+
+/// Reads the hover in its own body, so a change redraws only what it holds.
+struct HoverReader<Content: View>: View {
+    let hover: Hover
+    @ViewBuilder let content: (Hover) -> Content
+    var body: some View { content(hover) }
 }
