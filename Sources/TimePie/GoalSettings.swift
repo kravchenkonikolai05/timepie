@@ -25,7 +25,10 @@ struct GoalSettings: View {
             if goal.enabled {
                 Divider().padding(.leading, 12)
                 VStack(alignment: .leading, spacing: 18) {
-                    WeekGoalField(goal: $goal)
+                    VStack(alignment: .leading, spacing: 2) {
+                        WeekGoalField(goal: $goal)
+                        TenThousandHours(weekMinutes: goal.weekMinutes)
+                    }
                     DayBars(goal: $goal)
                     Picker("Today", selection: $marker) {
                         ForEach(GoalMarker.allCases) { Text($0.name).tag($0) }
@@ -269,5 +272,46 @@ private struct DayBars: View {
                 // Lets go onto its value, with a small bounce.
                 withAnimation(Motion.settle) { drag = nil }
             }
+    }
+}
+
+/// "10,000h in 3 years 2 months": what's left to 10,000 hours, counting everything
+/// logged so far, at this week's goal every week.
+private struct TenThousandHours: View {
+    let weekMinutes: Int
+    @Environment(Store.self) private var store
+
+    private static let target = 10_000 * 60
+
+    var body: some View {
+        Text(line)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .monospacedDigit()
+            .contentTransition(.numericText())
+            .animation(Motion.snappy, value: line)
+    }
+
+    private var logged: Int {
+        guard let span = store.loggedSpan else { return 0 }
+        return store.totalMinutes(from: span.lowerBound, to: WeekMath.addDays(1, to: span.upperBound))
+    }
+
+    private var line: String {
+        let left = Self.target - logged
+        guard left > 0 else { return "10,000h reached" }
+        guard weekMinutes > 0 else { return "" }
+        let weeks = Double(left) / Double(weekMinutes)
+        let months = Int((weeks * 7 / 30.44).rounded())
+        let span: String
+        if months < 1 {
+            span = "\(max(1, Int(weeks.rounded(.up)))) week" + (weeks > 1 ? "s" : "")
+        } else {
+            let (y, m) = (months / 12, months % 12)
+            let parts = [y > 0 ? "\(y) year\(y == 1 ? "" : "s")" : nil,
+                         m > 0 ? "\(m) month\(m == 1 ? "" : "s")" : nil].compactMap { $0 }
+            span = parts.joined(separator: " ")
+        }
+        return "10,000h in \(span)"
     }
 }
