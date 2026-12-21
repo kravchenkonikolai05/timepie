@@ -27,6 +27,14 @@ struct ContentView: View {
     @State private var showingSettings = ProcessInfo.processInfo.environment["TIMEPIE_SHOW_SETTINGS"] != nil
     @AppStorage(Settings.showDayAverage) private var showDayAverage = false
     @AppStorage(GoalPlan.storageKey) private var goal = GoalPlan()
+    /// The ghost as drawn: where you should be by now, as a fraction of the goal. Kept
+    /// apart from the goal itself so it can run out from zero when a week opens.
+    @State private var ghost: Double = 0
+    /// The week's time in the chart: off for a moment while a week opens, so it can
+    /// set off after the ghost.
+    @State private var timeShown = false
+    /// How far today's mark has come in: it waits until the time has landed.
+    @State private var markShown: Double = 0
     /// The panel beside the tasks in a wide window.
     @AppStorage(SidePanel.storageKey) private var sidePanel: SidePanel = .stats
     /// The window is wide enough for the donut and the list side by side.
@@ -178,6 +186,11 @@ struct ContentView: View {
                 morph = from
                 morphAnimating = true
                 morphTarget = WideLayout.progress(for: now)
+                // With a goal, the time and today's mark step aside while the chart
+                // changes shape, and come back once it's done.
+                if goal.week != nil {
+                    withAnimation(.easeIn(duration: 0.18)) { timeShown = false; markShown = 0 }
+                }
                 animateMorph(to: WideLayout.progress(for: now))
             }
         }
@@ -199,6 +212,7 @@ struct ContentView: View {
             morph = nil
             morphAnimating = false
             morphTarget = nil
+            if goal.week != nil { growIn() }
         }
     }
 
@@ -280,7 +294,11 @@ struct ContentView: View {
         .focusable()
         .focused($rootFocused)
         .focusEffectDisabled()
-        .onAppear { rootFocused = true }
+        .onAppear { rootFocused = true; race() }
+        // A new day, or a changed goal, moves the ghost on.
+        .onChange(of: currentPace) { _, pace in
+            withAnimation(motion(Motion.chart)) { ghost = pace ?? 0 }
+        }
         // Escape leaves whichever page is open and goes back to the week.
         .onKeyPress(.escape) {
             guard showingStats || showingFriends || showingSettings else { return .ignored }
@@ -305,7 +323,13 @@ struct ContentView: View {
             .onChange(of: showingFriends) { if isWide && showingFriends { open(.friends) } }
             .onChange(of: showingLog) { if isWide && showingLog { open(.log) } }
             .onChange(of: isWide) {
-                guard isWide else { return }
+                // Back to the donut: with a goal its time grows in again, as when a
+                // week opens, since the stripe drew its slices back while closing.
+                // A jump in size brings it back itself, once the change is done.
+                guard isWide else {
+                    if widthJumps.pendingFrom == nil && !morphAnimating { race() }
+                    return
+                }
                 if showingStats { open(.stats) } else if showingFriends { open(.friends) }
                 if showingLog { open(.log) }
             }
@@ -395,12 +419,12 @@ struct ContentView: View {
 
     private var chart: some View {
         let slices = slices(), caption = dayAverageCaption, names = folderNames
-        let goal = goal.week, pace = goal.flatMap { _ in self.goal.pace(week: viewedWeek, today: today) }
+        let goal = goal.week, ghost = currentPace == nil ? nil : ghost
         return HoverReader(hover: hover) { hover in
             DonutChart(slices: slices, hoveredID: hover.id, caption: caption,
                        showsFolders: true,
                        groupNames: names,
-                       goal: goal, pace: pace,
+                       goal: goal, ghost: ghost, ghostShown: markShown,
                        onHover: { hover.id = $0 })
         }
         .frame(height: 240)
@@ -445,9 +469,10 @@ struct ContentView: View {
         let panelWidth = width - tasks - 2 * WideLayout.margin
         return VStack(spacing: 0) {
             HoverReader(hover: hover) { [slices = slices(), caption = dayAverageCaption, names = folderNames,
-                                         goal = goal.week, pace = goal.pace(week: viewedWeek, today: today)] hover in
+                                         goal = goal.week, ghost = currentPace == nil ? nil : ghost,
+                                         markShown = markShown] hover in
                 WeekStripe(slices: slices, progress: p, width: inner, hoveredID: hover.id,
-                           caption: caption, groupNames: names, goal: goal, pace: pace,
+                           caption: caption, groupNames: names, goal: goal, ghost: ghost, ghostShown: markShown,
                            onHover: { hover.id = $0 })
             }
                 .padding(.horizontal, WideLayout.margin)
@@ -862,8 +887,44 @@ struct ContentView: View {
         let weekMinutes = store.minutesByActivity(from: viewedWeek, to: weekEnd)
         return store.orderedActivities.map {
             Slice(id: $0.id, name: $0.name,
-                  minutes: max(0, weekMinutes[$0.id] ?? 0), colorSlot: $0.colorSlot,
+                  minutes: timeShown ? max(0, weekMinutes[$0.id] ?? 0) : 0, colorSlot: $0.colorSlot,
                   group: $0.folderID.flatMap { known.contains($0) ? $0 : nil })
+        }
+    }
+
+    /// Where you should be by now in the viewed week, if it's this week and goals are on.
+    private var currentPace: Double? {
+        goal.pace(week: viewedWeek, today: today)
+    }
+
+    /// With a goal on, a week opens empty and its time grows into the goal; then the
+    /// ghost follows out to where you should be by now. Only its part past your time shows.
+    private func race(to week: Date? = nil) {
+        guard goal.week != nil, !reduceMotion else {
+            if let week { viewedWeek = week }
+            timeShown = true
+            ghost = currentPace ?? 0
+            markShown = 1
+            return
+        }
+        var quiet = Transaction()
+        quiet.disablesAnimations = true
+        withTransaction(quiet) {
+            if let week { viewedWeek = week }
+            ghost = 0
+            timeShown = false
+            markShown = 0
+        }
+        DispatchQueue.main.async { growIn() }
+    }
+
+    /// The week's time grows into the goal, then today's mark comes in where you should
+    /// be by now.
+    private func growIn() {
+        withAnimation(.spring(response: 0.55, dampingFraction: 0.75)) { timeShown = true }
+        ghost = currentPace ?? 0
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            withAnimation(.spring(response: 0.45, dampingFraction: 0.7)) { markShown = 1 }
         }
     }
 
@@ -899,7 +960,9 @@ struct ContentView: View {
     }
 
     private func select(week: Date) {
-        viewedWeek = WeekMath.weekStart(for: week)
+        let start = WeekMath.weekStart(for: week)
+        guard start != viewedWeek else { return }
+        race(to: start)
     }
 
     /// The day a click attributes to: today in this week, the Monday of any other.

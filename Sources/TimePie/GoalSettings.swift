@@ -9,6 +9,7 @@ import SwiftUI
 /// the controls have to say it themselves.
 struct GoalSettings: View {
     @AppStorage(GoalPlan.storageKey) private var goal = GoalPlan()
+    @AppStorage(GoalMarker.storageKey) private var marker = GoalMarker.arrows
 
     var body: some View {
         VStack(spacing: 0) {
@@ -26,6 +27,10 @@ struct GoalSettings: View {
                 VStack(alignment: .leading, spacing: 18) {
                     WeekGoalField(goal: $goal)
                     DayBars(goal: $goal)
+                    Picker("Today", selection: $marker) {
+                        ForEach(GoalMarker.allCases) { Text($0.name).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
                 }
                 .padding(.horizontal, 12)
                 .padding(.top, 14)

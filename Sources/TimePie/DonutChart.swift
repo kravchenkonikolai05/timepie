@@ -36,9 +36,15 @@ struct DonutChart: View {
     /// The goal for this stretch, in minutes. With one, the ring is the goal: the time
     /// fills its share of it, and the rest is a faint track.
     var goal: Int? = nil
-    /// How far into the goal you should be by now, as a fraction: a tick on the ring.
-    var pace: Double? = nil
+    /// The ghost: how far into the goal you should be by now, as a fraction of it.
+    /// Drawn as a faint dashed piece of ring from the end of your time to there, so your
+    /// time races it; once you're ahead it's hidden behind your slices.
+    var ghost: Double? = nil
+    /// How far today's mark has come in (0 to 1): it waits for the time to land first.
+    var ghostShown: Double = 1
     var onHover: ((UUID?) -> Void)?
+    @AppStorage(GoalTrack.storageKey) private var track = GoalTrack.groove
+    @AppStorage(GoalMarker.storageKey) private var marker = GoalMarker.arrows
 
     private var total: Int { slices.reduce(0) { $0 + max(0, $1.minutes) } }
     /// What a full turn stands for: the goal, or the time logged without one.
@@ -66,21 +72,29 @@ struct DonutChart: View {
             let centre = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
 
             ZStack {
-                if total == 0 {
+                // With a goal the chart stays up while empty: its track is the goal,
+                // and the week's time can grow into it.
+                if total == 0 && goal == nil {
                     // Empty skeleton: the ring holding its shape, waiting.
                     Circle()
                         .stroke(.quaternary, lineWidth: ringR - innerR)
                         .frame(width: ringR + innerR, height: ringR + innerR)
                 } else {
+                    if goal != nil {
+                        // Under the slices, all the way round: they cover what's done.
+                        let outer = ringR * (compact ? 1 : 0.95)
+                        TrackRing(style: track, inner: outer * innerRatio, outer: outer,
+                                  dots: min(60, max(12, (goal ?? 0) / 60)))
+                            .frame(width: ringR * 2, height: ringR * 2)
+                            .allowsHitTesting(false)
+                    }
                     chart
                         .frame(width: ringR * 2, height: ringR * 2)
                     if drawsFolders {
                         folderArcs(radius: ringR + FolderArc.gap)
                     }
                 }
-                if let pace, goal != nil {
-                    paceTick(pace, innerR: innerR, ringR: ringR)
-                }
+                ghostView(ringR: ringR)
 
                 if !compact {
                     centerFigure
@@ -88,6 +102,8 @@ struct DonutChart: View {
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
+            // So the notch can cut through the ring beneath it.
+            .compositingGroup()
             // Which slice the pointer is over is worked out from its angle and radius,
             // rather than trusting whichever shape happens to be on top.
             .onContinuousHover { phase in
@@ -104,6 +120,23 @@ struct DonutChart: View {
             }
         }
         .aspectRatio(1, contentMode: .fit)
+    }
+
+    /// Where you should be by now, in the style picked in settings.
+    @ViewBuilder
+    private func ghostView(ringR: CGFloat) -> some View {
+        if let ghost, let goal, goal > 0 {
+            let outer = ringR * 0.95
+            // Only while you're behind it: once you're past where you should be, it goes.
+            let behind = ghost * Double(goal) > Double(total) + 1
+            GhostArc(style: marker, to: ghost * Double(goal) / Double(whole),
+                     shown: behind ? ghostShown : 0,
+                     inner: outer * innerRatio, outer: outer)
+                .animation(Motion.snappy, value: behind)
+                .frame(width: ringR * 2 + 2 * GoalMarker.overhang + 4, height: ringR * 2 + 2 * GoalMarker.overhang + 4)
+                .blendMode(marker == .notch ? .destinationOut : .normal)
+                .allowsHitTesting(false)
+        }
     }
 
     private func isLifted(_ slice: Slice) -> Bool {
@@ -124,10 +157,9 @@ struct DonutChart: View {
                 angularInset: compact ? 0.5 : 1.5
             )
             .cornerRadius(compact ? 1.5 : 5)
-            // The same grey as the stripe's track.
-            .foregroundStyle(track ? Color.secondary.opacity(0.2)
-                                   : Palette.color(slot: slice.colorSlot, palette: palette))
-            .opacity(slice.minutes <= 0 ? 0 : track || hoveredID == nil || lifted ? 1 : 0.4)
+            // The rest of the goal only holds its place: `TrackRing` draws it.
+            .foregroundStyle(Palette.color(slot: slice.colorSlot, palette: palette))
+            .opacity(slice.minutes <= 0 || track ? 0 : hoveredID == nil || lifted ? 1 : 0.4)
         }
         .chartLegend(.hidden)
         // Swift Charts traps when a sector animation is interrupted by a different set
@@ -236,7 +268,9 @@ struct DonutChart: View {
                 // stays dead centre in the ring.
                 // (An alignment guide is lost through the `if`, which laid it over the total.)
                 .overlay(alignment: .top) {
-                    if label == nil, let caption = goalCaption ?? caption {
+                    // Only the day's average, with or without a goal: the ring itself
+                    // shows the goal.
+                    if label == nil, let caption {
                         Text(caption)
                             .font(.system(size: 18))
                             .foregroundStyle(.secondary)
@@ -258,27 +292,6 @@ struct DonutChart: View {
 
     private func percent(_ minutes: Int) -> String {
         "\(Int((Double(minutes) / Double(max(total, 1)) * 100).rounded()))%"
-    }
-
-    /// "of 40h" under the total, in place of the day's average.
-    private var goalCaption: String? {
-        goal.map { "of \(Duration.format(minutes: $0))" }
-    }
-
-    /// A short line across the ring where you should be by now.
-    private func paceTick(_ pace: Double, innerR: CGFloat, ringR: CGFloat) -> some View {
-        Canvas { context, size in
-            let centre = CGPoint(x: size.width / 2, y: size.height / 2)
-            let angle = pace * 2 * .pi - .pi / 2
-            let (c, s) = (CGFloat(cos(angle)), CGFloat(sin(angle)))
-            var line = Path()
-            line.move(to: CGPoint(x: centre.x + (innerR - 3) * c, y: centre.y + (innerR - 3) * s))
-            line.addLine(to: CGPoint(x: centre.x + (ringR * 0.95 + 3) * c, y: centre.y + (ringR * 0.95 + 3) * s))
-            context.stroke(line, with: .color(.primary.opacity(0.55)),
-                           style: StrokeStyle(lineWidth: 2, lineCap: .round))
-        }
-        .frame(width: ringR * 2 + 8, height: ringR * 2 + 8)
-        .allowsHitTesting(false)
     }
 
     // MARK: - Geometry
@@ -393,6 +406,78 @@ private struct FolderRing: View, Animatable {
                     layer.rotate(by: .radians(flipped ? a - .pi / 2 : a + .pi / 2))
                     layer.draw(letter, at: .zero)
                     along += advance
+                }
+            }
+        }
+    }
+}
+
+/// Today's mark on the ring, where you should be by now. It springs round with the time.
+private struct GhostArc: View, Animatable {
+    let style: GoalMarker
+    var to: Double
+    var shown: Double
+    let inner: CGFloat
+    let outer: CGFloat
+
+    var animatableData: AnimatablePair<Double, Double> {
+        get { AnimatablePair(to, shown) }
+        set { (to, shown) = (newValue.first, newValue.second) }
+    }
+
+    var body: some View {
+        Canvas { context, size in
+            guard to > 0.002, shown > 0.01 else { return }
+            let centre = CGPoint(x: size.width / 2, y: size.height / 2)
+            let at = to * 2 * .pi - .pi / 2
+            let (c, s) = (CGFloat(cos(at)), CGFloat(sin(at)))
+            if style == .notch {
+                // Plain ink: the view's blend mode cuts it out of the ring.
+                var cut = Path()
+                cut.move(to: CGPoint(x: centre.x + (inner - 1) * c, y: centre.y + (inner - 1) * s))
+                cut.addLine(to: CGPoint(x: centre.x + (outer + 1) * c, y: centre.y + (outer + 1) * s))
+                context.stroke(cut, with: .color(.black), lineWidth: 3 * shown)
+                return
+            }
+            let mid = (inner + outer) / 2
+            style.drawMark(in: &context, at: CGPoint(x: centre.x + mid * c, y: centre.y + mid * s),
+                           outward: CGVector(dx: c, dy: s), half: (outer - inner) / 2, shown: shown)
+        }
+    }
+}
+
+/// The goal's ring behind the slices, in the style picked in settings.
+private struct TrackRing: View {
+    let style: GoalTrack
+    let inner: CGFloat
+    let outer: CGFloat
+    /// How many dots go round, for `.dots`.
+    let dots: Int
+
+    var body: some View {
+        Canvas { context, size in
+            let c = CGPoint(x: size.width / 2, y: size.height / 2)
+            func circle(_ r: CGFloat) -> Path {
+                Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
+            }
+            switch style {
+            case .groove:
+                var ring = circle(outer)
+                ring.addPath(circle(inner))
+                context.fill(ring, with: .color(.primary.opacity(0.05)), style: FillStyle(eoFill: true))
+            case .outline:
+                for r in [outer - 0.5, inner + 0.5] {
+                    context.stroke(circle(r), with: .color(.primary.opacity(0.2)), lineWidth: 1)
+                }
+            case .rail:
+                context.stroke(circle((inner + outer) / 2), with: .color(.primary.opacity(0.14)), lineWidth: 2)
+            case .dots:
+                let r = (inner + outer) / 2
+                for k in 0..<dots {
+                    let a = (Double(k) + 0.5) / Double(dots) * 2 * .pi - .pi / 2
+                    let p = CGPoint(x: c.x + r * CGFloat(cos(a)), y: c.y + r * CGFloat(sin(a)))
+                    context.fill(Path(ellipseIn: CGRect(x: p.x - 1.5, y: p.y - 1.5, width: 3, height: 3)),
+                                 with: .color(.primary.opacity(0.28)))
                 }
             }
         }

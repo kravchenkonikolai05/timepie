@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 
 /// A goal for the week, and how it splits over the days. Set in settings; with it on,
 /// the charts show the time against the goal instead of filling the whole ring.
@@ -136,5 +136,98 @@ struct GoalPlan: Codable, Equatable, RawRepresentable {
         guard let goal = self.week, WeekMath.isSameWeek(week, today),
               let done = minutes(from: WeekMath.weekStart(for: week), through: today) else { return nil }
         return min(1, Double(done) / Double(goal))
+    }
+}
+
+/// How the part of the goal still to do is drawn: for trying them side by side, picked
+/// in settings.
+enum GoalTrack: String, CaseIterable, Identifiable {
+    /// A faint full ring, like a channel the slices sit in.
+    case groove
+    /// Only the ring's two edges, as a shape to fill in.
+    case outline
+    /// A thin line round the middle of the ring.
+    case rail
+    /// A dot for every hour of the goal.
+    case dots
+
+    static let storageKey = "goalTrack"
+    var id: String { rawValue }
+    var name: String {
+        switch self {
+        case .groove: "Groove"
+        case .outline: "Outline"
+        case .rail: "Rail"
+        case .dots: "Dots"
+        }
+    }
+}
+
+/// How the point you should have reached by now is marked on the ring and the stripe:
+/// for trying them side by side, picked in settings.
+enum GoalMarker: String, CaseIterable, Identifiable {
+    /// Two small arrows, either side of the ring or stripe, pointing at each other, with
+    /// a dashed line between them.
+    case arrows
+    /// A small dot in the middle of the ring or stripe.
+    case dot
+    /// A thin cut through the ring or stripe.
+    case notch
+
+    static let storageKey = "goalMarker"
+    var id: String { rawValue }
+    var name: String {
+        switch self {
+        case .arrows: "Arrows"
+        case .dot: "Dot"
+        case .notch: "Notch"
+        }
+    }
+
+    /// Room it takes past each side of the band.
+    static let overhang: CGFloat = 7
+
+    /// Draws the mark: `centre` is the middle of the band at the point, `outward` the
+    /// unit direction across it (up on the stripe, out from the centre on the ring),
+    /// `half` half its thickness, `shown` how far it has come in (0 to 1): the arrows
+    /// slide in from outside and the line between them grows from the middle. The
+    /// notch clears what's under it, so on the donut a view that cuts through the ring
+    /// draws it instead.
+    func drawMark(in context: inout GraphicsContext, at centre: CGPoint, outward: CGVector, half: CGFloat,
+                  shown: CGFloat = 1) {
+        guard shown > 0.01 else { return }
+        let (nx, ny) = (outward.dx, outward.dy)
+        let away = (1 - shown) * 8
+        func point(_ across: CGFloat, _ along: CGFloat) -> CGPoint {
+            // `along` runs at right angles to `outward`.
+            CGPoint(x: centre.x + nx * across - ny * along, y: centre.y + ny * across + nx * along)
+        }
+        switch self {
+        case .arrows:
+            var dashes = Path()
+            dashes.move(to: point((half + 1) * shown, 0))
+            dashes.addLine(to: point(-(half + 1) * shown, 0))
+            context.stroke(dashes, with: .color(.primary.opacity(0.55 * shown)),
+                           style: StrokeStyle(lineWidth: 1.2, dash: [3, 2.5]))
+            for side: CGFloat in [1, -1] {
+                var arrow = Path()
+                arrow.move(to: point(side * (half + 1 + away), 0))
+                arrow.addLine(to: point(side * (half + Self.overhang + away), -3.5))
+                arrow.addLine(to: point(side * (half + Self.overhang + away), 3.5))
+                arrow.closeSubpath()
+                context.fill(arrow, with: .color(.primary.opacity(0.75 * shown)))
+            }
+        case .dot:
+            let r = 3 * shown
+            context.fill(Path(ellipseIn: CGRect(x: centre.x - r, y: centre.y - r, width: 2 * r, height: 2 * r)),
+                         with: .color(.primary.opacity(0.8)))
+        case .notch:
+            var cut = Path()
+            cut.move(to: point(half + 1, 0))
+            cut.addLine(to: point(-half - 1, 0))
+            var layer = context
+            layer.blendMode = .clear
+            layer.stroke(cut, with: .color(.black), lineWidth: 3 * shown)
+        }
     }
 }
