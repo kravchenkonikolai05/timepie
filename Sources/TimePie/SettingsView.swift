@@ -49,6 +49,10 @@ struct SettingsView: View {
                 .padding(12)
             }
 
+            heading("Goal")
+                .padding(.top, 14)
+            card { GoalSettings() }
+
             heading("Wide Window")
                 .padding(.top, 14)
             card {

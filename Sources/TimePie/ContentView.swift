@@ -26,6 +26,7 @@ struct ContentView: View {
     /// Preferences. TIMEPIE_SHOW_SETTINGS opens on it, for a test run.
     @State private var showingSettings = ProcessInfo.processInfo.environment["TIMEPIE_SHOW_SETTINGS"] != nil
     @AppStorage(Settings.showDayAverage) private var showDayAverage = false
+    @AppStorage(GoalPlan.storageKey) private var goal = GoalPlan()
     /// The panel beside the tasks in a wide window.
     @AppStorage(SidePanel.storageKey) private var sidePanel: SidePanel = .stats
     /// The window is wide enough for the donut and the list side by side.
@@ -228,7 +229,8 @@ struct ContentView: View {
                     HistoryStrip(
                         weeks: historyThumbs(),
                         selectedWeekStart: viewedWeek,
-                        onSelect: { select(week: $0) }
+                        onSelect: { select(week: $0) },
+                        goal: goal.week
                     )
                     .padding([.horizontal, .bottom], 12)
                 }
@@ -361,7 +363,7 @@ struct ContentView: View {
     private var wideBottomView: some View {
         if wideBottom == "history" {
             HistoryStrip(weeks: historyThumbs(weeks: 26), selectedWeekStart: viewedWeek,
-                         onSelect: { select(week: $0) }, alwaysOpen: true)
+                         onSelect: { select(week: $0) }, alwaysOpen: true, goal: goal.week)
         } else {
             YearMap(today: today, onOpen: { day in
                 withAnimation(motion(Motion.snappy)) {
@@ -393,10 +395,12 @@ struct ContentView: View {
 
     private var chart: some View {
         let slices = slices(), caption = dayAverageCaption, names = folderNames
+        let goal = goal.week, pace = goal.flatMap { _ in self.goal.pace(week: viewedWeek, today: today) }
         return HoverReader(hover: hover) { hover in
             DonutChart(slices: slices, hoveredID: hover.id, caption: caption,
                        showsFolders: true,
                        groupNames: names,
+                       goal: goal, pace: pace,
                        onHover: { hover.id = $0 })
         }
         .frame(height: 240)
@@ -440,9 +444,10 @@ struct ContentView: View {
         // The panel takes what the list leaves; the list's own margin is the gap between them.
         let panelWidth = width - tasks - 2 * WideLayout.margin
         return VStack(spacing: 0) {
-            HoverReader(hover: hover) { [slices = slices(), caption = dayAverageCaption, names = folderNames] hover in
+            HoverReader(hover: hover) { [slices = slices(), caption = dayAverageCaption, names = folderNames,
+                                         goal = goal.week, pace = goal.pace(week: viewedWeek, today: today)] hover in
                 WeekStripe(slices: slices, progress: p, width: inner, hoveredID: hover.id,
-                           caption: caption, groupNames: names,
+                           caption: caption, groupNames: names, goal: goal, pace: pace,
                            onHover: { hover.id = $0 })
             }
                 .padding(.horizontal, WideLayout.margin)

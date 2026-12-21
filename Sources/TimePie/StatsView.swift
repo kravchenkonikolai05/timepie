@@ -12,6 +12,7 @@ struct StatsView: View {
     var header: AnyView? = nil
 
     @State private var hoveredID: UUID?
+    @AppStorage(GoalPlan.storageKey) private var goal = GoalPlan()
     /// The average last picked. It comes back whenever the selection is long enough for it.
     @State private var average: StatsSelection.Average = .total
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -30,6 +31,11 @@ struct StatsView: View {
                   colorSlot: $0.colorSlot)
         }
         let total = slices.reduce(0) { $0 + $1.minutes }
+        // The days' goals over the same days the time is counted on, averaged the same way.
+        let goalMinutes = store.loggedSpan.flatMap { logged in
+            goal.minutes(from: max(selection.start, logged.lowerBound),
+                         through: min(selection.end, max(WeekMath.startOfDay(Date()), logged.upperBound)))
+        }.map { StatsSelection.averaged($0, over: counted, as: shownAverage) }
 
         let picker = VStack(spacing: 10) {
                 if let header { header }
@@ -46,7 +52,8 @@ struct StatsView: View {
             }
 
         let chart = VStack(spacing: 8) {
-                DonutChart(slices: slices, hoveredID: hoveredID, onHover: { hoveredID = $0 })
+                DonutChart(slices: slices, hoveredID: hoveredID, goal: goalMinutes.flatMap { $0 > 0 ? $0 : nil },
+                           onHover: { hoveredID = $0 })
                     .frame(height: 220)
                 if total > 0, counted > 1 {
                     Text(shownAverage == .total

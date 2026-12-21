@@ -14,6 +14,10 @@ struct WeekStripe: View, Animatable {
     var hoveredID: UUID?
     var caption: String?
     var groupNames: [UUID: String] = [:]
+    /// The week's goal, as in the donut: the stripe's full length is the goal.
+    var goal: Int? = nil
+    /// Where you should be by now, as a fraction of the goal.
+    var pace: Double? = nil
     var onHover: ((UUID?) -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -50,6 +54,8 @@ struct WeekStripe: View, Animatable {
 
     private var shown: [Slice] { slices.filter { $0.minutes > 0 } }
     private var total: Int { shown.reduce(0) { $0 + $1.minutes } }
+    /// What the full length stands for, mid-animation: the goal, or the time logged.
+    private func whole(_ minutes: Double) -> Double { max(minutes, Double(goal ?? 0)) }
     private var p: CGFloat { CGFloat(min(max(progress, 0), 1)) }
     /// Eased, so the change starts and ends gently.
     private var e: CGFloat { p * p * (3 - 2 * p) }
@@ -99,8 +105,8 @@ struct WeekStripe: View, Animatable {
                 detail(name: focused.name, minutes: focused.minutes, colorSlot: focused.colorSlot)
             } else if folderMinutes > 0, let id = hoveredID {
                 detail(name: groupNames[id] ?? "Folder", minutes: folderMinutes, colorSlot: nil)
-            } else if let caption {
-                Text("\(caption) a day")
+            } else if let line = captionLine {
+                Text(line)
                     .font(.system(size: 14))
                     .foregroundStyle(.secondary)
             }
@@ -121,6 +127,12 @@ struct WeekStripe: View, Animatable {
                 .font(.system(size: 14))
                 .foregroundStyle(.secondary)
         }
+    }
+
+    /// "of 40h · ~3h a day": the goal and the day's average, whichever are on.
+    private var captionLine: String? {
+        let parts = [goal.map { "of \(Duration.format(minutes: $0))" }, caption.map { "\($0) a day" }].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private func percent(_ minutes: Int) -> String {
@@ -219,7 +231,8 @@ struct WeekStripe: View, Animatable {
             drawBar(in: &context, size: size, pieces: pieces)
             return
         }
-        let total = pieces.reduce(0) { $0 + $1.minutes }
+        let logged = pieces.reduce(0) { $0 + $1.minutes }
+        let total = whole(logged)
         let (a, top, scale) = arc(in: size)
         // Shrinks about its top centre, so the arc keeps its place under the toolbar.
         context.translateBy(x: size.width / 2, y: top)
@@ -243,6 +256,12 @@ struct WeekStripe: View, Animatable {
                         color: Palette.color(slot: piece.slice.colorSlot), in: &context)
             angle += sweep
         }
+        // The rest of the goal, as a faint track.
+        if a.start + a.span - angle > 0.001 {
+            context.opacity = 1
+            fillSegment(a, from: angle + gap / 2, to: a.start + a.span - gap / 2, thickness: a.thickness,
+                        color: .secondary.opacity(0.2), in: &context)
+        }
 
         drawArcFolders(a, pieces: pieces, total: total, in: &context)
 
@@ -250,11 +269,11 @@ struct WeekStripe: View, Animatable {
         let fade = max(0, 1 - Double(e) * 3)
         if fade > 0 {
             context.opacity = fade
-            let text = context.resolve(Text(Duration.format(minutes: Int(total.rounded())))
+            let text = context.resolve(Text(Duration.format(minutes: Int(logged.rounded())))
                 .font(.system(size: 32, weight: .semibold, design: .rounded)))
             context.draw(text, at: a.centre)
             // The day's average hung under it, where the donut has it.
-            if let caption {
+            if let caption = goal.map({ "of \(Duration.format(minutes: $0))" }) ?? caption {
                 let height = text.measure(in: CGSize(width: 1000, height: 100)).height
                 context.draw(Text(caption).font(.system(size: 18)).foregroundStyle(.secondary),
                              at: CGPoint(x: a.centre.x, y: a.centre.y - height / 2 + 40), anchor: .top)
@@ -416,13 +435,14 @@ struct WeekStripe: View, Animatable {
     /// and each folder's run marked by a line above it with the folder's name.
     private func drawBar(in context: inout GraphicsContext, size: CGSize, pieces: [Piece]) {
         let y = Self.labelBand, thickness = Self.barThickness
-        let total = pieces.reduce(0) { $0 + $1.minutes }
+        let total = whole(pieces.reduce(0) { $0 + $1.minutes })
         if total <= 0.01 {
             let rect = CGRect(x: 0, y: y, width: size.width, height: thickness)
             context.fill(Path(roundedRect: rect, cornerRadius: 6, style: .continuous),
                          with: .color(.secondary.opacity(0.2)))
             return
         }
+        defer { drawPace(in: &context, size: size) }
         var x: CGFloat = 0
         // Where each slice sits at rest, for the folder lines: they stay put.
         var frames: [(Slice, CGRect)] = []
@@ -430,6 +450,12 @@ struct WeekStripe: View, Animatable {
             let w = size.width * CGFloat(piece.minutes / total)
             frames.append((piece.slice, CGRect(x: x + Self.gap / 2, y: y, width: max(0, w - Self.gap), height: thickness)))
             x += w
+        }
+        // The rest of the goal, as a faint track.
+        if size.width - x > Self.gap + 1 {
+            let rect = CGRect(x: x + Self.gap / 2, y: y, width: size.width - x - Self.gap / 2, height: thickness)
+            context.fill(Path(roundedRect: rect, cornerRadius: 6, style: .continuous),
+                         with: .color(.secondary.opacity(0.2)))
         }
         for (piece, (slice, rest)) in zip(pieces, frames) {
             guard rest.width > 0.5 else { continue }
@@ -456,6 +482,17 @@ struct WeekStripe: View, Animatable {
         }
         context.opacity = 1
         drawFolders(in: &context, frames: frames)
+    }
+
+    /// A short upright line across the bar where you should be by now.
+    private func drawPace(in context: inout GraphicsContext, size: CGSize) {
+        guard let pace, goal != nil else { return }
+        let x = size.width * CGFloat(pace)
+        var line = Path()
+        line.move(to: CGPoint(x: x, y: Self.labelBand - 3))
+        line.addLine(to: CGPoint(x: x, y: Self.labelBand + Self.barThickness + 3))
+        context.opacity = 1
+        context.stroke(line, with: .color(.primary.opacity(0.55)), style: StrokeStyle(lineWidth: 2, lineCap: .round))
     }
 
     private func drawFolders(in context: inout GraphicsContext, frames: [(Slice, CGRect)]) {
@@ -502,7 +539,7 @@ struct WeekStripe: View, Animatable {
         guard total > 0, width > 0 else { return nil }
         var start: CGFloat = 0
         for slice in shown {
-            let w = width * CGFloat(slice.minutes) / CGFloat(total)
+            let w = width * CGFloat(slice.minutes) / CGFloat(whole(Double(total)))
             if x >= start && x < start + w { return slice.id }
             start += w
         }

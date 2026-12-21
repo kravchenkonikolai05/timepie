@@ -9,6 +9,8 @@ struct HistoryStrip: View {
     let onSelect: (Date) -> Void
     /// Open all the time, with no button to fold it: the wide window has room for it.
     var alwaysOpen = false
+    /// The week's goal: each donut fills its share of it.
+    var goal: Int? = nil
 
     @State private var expanded = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -36,7 +38,7 @@ struct HistoryStrip: View {
                     if !expanded {
                         HStack(spacing: 6) {
                             ForEach(weeks.suffix(8)) { week in
-                                DonutChart(slices: week.slices, compact: true)
+                                DonutChart(slices: week.slices, compact: true, goal: goal)
                                     .frame(width: 16, height: 16)
                                     .opacity(week.totalMinutes == 0 ? 0.35 : 1)
                                     .padding(2)
@@ -81,7 +83,7 @@ struct HistoryStrip: View {
         let selected = week.id == selectedWeekStart
         return Button { onSelect(week.id) } label: {
             VStack(spacing: 5) {
-                DonutChart(slices: week.slices, compact: true)
+                DonutChart(slices: week.slices, compact: true, goal: goal)
                     .frame(width: 34, height: 34)
                     // The chart's own hover handling was eating the click before
                     // this button ever saw it.

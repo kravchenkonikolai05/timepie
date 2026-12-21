@@ -6,6 +6,7 @@ import SwiftUI
 /// a bar a week, with nothing else; clicking that opens it out again.
 struct YearMap: View {
     @Environment(Store.self) private var store
+    @AppStorage(GoalPlan.storageKey) private var goal = GoalPlan()
     let today: Date
     let onOpen: (Date) -> Void
 
@@ -38,7 +39,7 @@ struct YearMap: View {
             let minutes = store.minutesByDay(from: first, to: end)
             let todayStart = Calendar.current.startOfDay(for: today)
             FoldingMap(fold: folded ? 1 : 0, weeks: weeks, first: first, today: todayStart,
-                       minutes: minutes, hovered: hovered)
+                       minutes: minutes, hovered: hovered, goal: goal)
                 .overlay(alignment: .top) {
                     header(minutes: minutes)
                         .opacity(folded ? 0 : 1)
@@ -179,8 +180,13 @@ struct YearMap: View {
     // MARK: - Shades
 
     /// Nothing, then under 1 h, 3 h, 6 h, and more.
-    fileprivate static func level(_ minutes: Int) -> Int {
-        switch minutes {
+    fileprivate static func level(_ minutes: Int, goal: Int? = nil) -> Int {
+        // Against a goal: nothing, under a third, under two thirds, short of it, and met.
+        if let goal, goal > 0 {
+            let share = Double(minutes) / Double(goal)
+            return minutes < 1 ? 0 : share < 1.0 / 3 ? 1 : share < 2.0 / 3 ? 2 : share < 1 ? 3 : 4
+        }
+        return switch minutes {
         case ..<1: 0
         case ..<60: 1
         case ..<180: 2
@@ -215,6 +221,8 @@ private struct FoldingMap: View, Animatable {
     let today: Date
     let minutes: [Date: Int]
     let hovered: Date?
+    /// With goals on, a day's shade is how much of its goal it got to.
+    let goal: GoalPlan
 
     var animatableData: Double {
         get { fold }
@@ -327,7 +335,7 @@ private struct FoldingMap: View, Animatable {
             context.drawLayer { layer in
                 layer.clip(to: columnPath)
                 for (i, day) in days[w].enumerated() where rects[i].height > 0.01 {
-                    let level = M.level(day.minutes)
+                    let level = M.level(day.minutes, goal: goal.day(day.date))
                     let color: Color
                     if level == 0 || total == 0 {
                         color = M.fill(level: 0)

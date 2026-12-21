@@ -33,9 +33,23 @@ struct DonutChart: View {
     var groupNames: [UUID: String] = [:]
     /// Paints palette slots in this palette instead of the active one (friends' charts).
     var palette: ColorPalette? = nil
+    /// The goal for this stretch, in minutes. With one, the ring is the goal: the time
+    /// fills its share of it, and the rest is a faint track.
+    var goal: Int? = nil
+    /// How far into the goal you should be by now, as a fraction: a tick on the ring.
+    var pace: Double? = nil
     var onHover: ((UUID?) -> Void)?
 
     private var total: Int { slices.reduce(0) { $0 + max(0, $1.minutes) } }
+    /// What a full turn stands for: the goal, or the time logged without one.
+    /// Overdoing the goal fills the ring, for now.
+    private var whole: Int { max(total, goal ?? 0) }
+    /// The part of the goal still to do, as a slice of its own.
+    private static let remainderID = UUID(uuidString: "00000000-0000-0000-0000-00000000600A")!
+    private var chartSlices: [Slice] {
+        guard let goal else { return slices }
+        return slices + [Slice(id: Self.remainderID, name: "", minutes: max(0, goal - total), colorSlot: 0)]
+    }
     private var shown: [Slice] { slices.filter { $0.minutes > 0 } }
     private var innerRatio: CGFloat { compact ? 0.52 : 0.64 }
     private var drawsFolders: Bool { showsFolders && !compact }
@@ -63,6 +77,9 @@ struct DonutChart: View {
                     if drawsFolders {
                         folderArcs(radius: ringR + FolderArc.gap)
                     }
+                }
+                if let pace, goal != nil {
+                    paceTick(pace, innerR: innerR, ringR: ringR)
                 }
 
                 if !compact {
@@ -97,8 +114,9 @@ struct DonutChart: View {
     private var chart: some View {
         // Empty slices stay in the chart, at zero and invisible, so a slice that comes
         // or goes grows from or shrinks to nothing instead of changing the set.
-        Chart(slices) { slice in
+        Chart(chartSlices) { slice in
             let lifted = isLifted(slice)
+            let track = slice.id == Self.remainderID
             SectorMark(
                 angle: .value("Minutes", max(0, slice.minutes)),
                 innerRadius: .ratio(innerRatio),
@@ -106,15 +124,17 @@ struct DonutChart: View {
                 angularInset: compact ? 0.5 : 1.5
             )
             .cornerRadius(compact ? 1.5 : 5)
-            .foregroundStyle(Palette.color(slot: slice.colorSlot, palette: palette))
-            .opacity(slice.minutes <= 0 ? 0 : hoveredID == nil || lifted ? 1 : 0.4)
+            // The same grey as the stripe's track.
+            .foregroundStyle(track ? Color.secondary.opacity(0.2)
+                                   : Palette.color(slot: slice.colorSlot, palette: palette))
+            .opacity(slice.minutes <= 0 ? 0 : track || hoveredID == nil || lifted ? 1 : 0.4)
         }
         .chartLegend(.hidden)
         // Swift Charts traps when a sector animation is interrupted by a different set
         // of sectors (delete a row, then flip the week mid-animation). A new set of
         // slices gets a fresh chart instead; resizing the existing ones still animates.
-        .id(slices.map(\.id))
-        .animation(Motion.chart, value: slices)
+        .id(chartSlices.map(\.id))
+        .animation(Motion.chart, value: chartSlices)
         .animation(Motion.snappy, value: hoveredID)
     }
 
@@ -134,9 +154,9 @@ struct DonutChart: View {
         var cursor = 0.0
         var lastGroup: UUID?
         for slice in shown {
-            let start = cursor / Double(total)
+            let start = cursor / Double(whole)
             cursor += Double(slice.minutes)
-            let end = cursor / Double(total)
+            let end = cursor / Double(whole)
             if let group = slice.group, group == lastGroup, var last = out.popLast() {
                 last.end = end
                 out.append(last)
@@ -171,7 +191,7 @@ struct DonutChart: View {
             } else {
                 // No time this week: an empty run where it would be.
                 let at = slices.firstIndex { $0.group == group }.map { i in
-                    Double(slices[..<i].reduce(0) { $0 + max(0, $1.minutes) }) / Double(max(total, 1))
+                    Double(slices[..<i].reduce(0) { $0 + max(0, $1.minutes) }) / Double(max(whole, 1))
                 } ?? cursor
                 values += [at, at]
             }
@@ -216,7 +236,7 @@ struct DonutChart: View {
                 // stays dead centre in the ring.
                 // (An alignment guide is lost through the `if`, which laid it over the total.)
                 .overlay(alignment: .top) {
-                    if label == nil, let caption {
+                    if label == nil, let caption = goalCaption ?? caption {
                         Text(caption)
                             .font(.system(size: 18))
                             .foregroundStyle(.secondary)
@@ -238,6 +258,27 @@ struct DonutChart: View {
 
     private func percent(_ minutes: Int) -> String {
         "\(Int((Double(minutes) / Double(max(total, 1)) * 100).rounded()))%"
+    }
+
+    /// "of 40h" under the total, in place of the day's average.
+    private var goalCaption: String? {
+        goal.map { "of \(Duration.format(minutes: $0))" }
+    }
+
+    /// A short line across the ring where you should be by now.
+    private func paceTick(_ pace: Double, innerR: CGFloat, ringR: CGFloat) -> some View {
+        Canvas { context, size in
+            let centre = CGPoint(x: size.width / 2, y: size.height / 2)
+            let angle = pace * 2 * .pi - .pi / 2
+            let (c, s) = (CGFloat(cos(angle)), CGFloat(sin(angle)))
+            var line = Path()
+            line.move(to: CGPoint(x: centre.x + (innerR - 3) * c, y: centre.y + (innerR - 3) * s))
+            line.addLine(to: CGPoint(x: centre.x + (ringR * 0.95 + 3) * c, y: centre.y + (ringR * 0.95 + 3) * s))
+            context.stroke(line, with: .color(.primary.opacity(0.55)),
+                           style: StrokeStyle(lineWidth: 2, lineCap: .round))
+        }
+        .frame(width: ringR * 2 + 8, height: ringR * 2 + 8)
+        .allowsHitTesting(false)
     }
 
     // MARK: - Geometry
@@ -267,7 +308,7 @@ struct DonutChart: View {
 
         var cursor = 0.0
         for slice in shown {
-            let share = Double(slice.minutes) / Double(total)
+            let share = Double(slice.minutes) / Double(whole)
             if fraction >= cursor && fraction < cursor + share { return slice.id }
             cursor += share
         }
