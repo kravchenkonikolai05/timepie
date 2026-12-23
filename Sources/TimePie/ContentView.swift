@@ -4,6 +4,8 @@ import Combine
 struct ContentView: View {
     @Environment(Store.self) private var store
     @Environment(Friends.self) private var friends
+    @Environment(RunningClock.self) private var clock
+    @Environment(\.openWindow) private var openWindow
     @Environment(Updates.self) private var updates
 
     /// The week being viewed. Past weeks are fully editable — arrow back and log into them.
@@ -56,35 +58,12 @@ struct ContentView: View {
     /// One row's height plus the gap below it: how far a row moves per place.
     @State private var rowStride: CGFloat = 30
 
-    /// A running timer. Nothing is logged until you stop it, but the timer itself is
-    /// remembered, so quitting or a crash picks it back up still running.
-    @State private var running: RunningTimer? = RunningTimer.restore()
     /// Drives the once-a-second redraw while a timer runs.
     @State private var now = Date()
     /// Holds keyboard focus for the ← / → week shortcuts.
     @FocusState private var rootFocused: Bool
 
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
-
-    private struct RunningTimer: Codable, Equatable {
-        let activityID: UUID
-        let startedAt: Date
-
-        private static let key = "runningTimer"
-
-        static func restore() -> RunningTimer? {
-            guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
-            return try? JSONDecoder().decode(RunningTimer.self, from: data)
-        }
-
-        static func persist(_ timer: RunningTimer?) {
-            if let timer, let data = try? JSONEncoder().encode(timer) {
-                UserDefaults.standard.set(data, forKey: key)
-            } else {
-                UserDefaults.standard.removeObject(forKey: key)
-            }
-        }
-    }
 
     private struct RowDrag {
         let id: UUID
@@ -260,9 +239,10 @@ struct ContentView: View {
         .onAppear { friends.storeChanged(store, after: 0, force: true) }
         .onChange(of: store.revision) { friends.storeChanged(store) }
         // So does a running timer, renamed or recoloured along with its activity.
-        .onChange(of: sharedTimer) { friends.setTimer(sharedTimer) }
+        .onChange(of: clock.shared) { friends.setTimer(clock.shared) }
         // A timer still running from before a relaunch goes out too, not only a new one.
-        .onAppear { friends.setTimer(sharedTimer) }
+        .onAppear { friends.setTimer(clock.shared) }
+        .onAppear { EdgeDot.openWindow = { openWindow(id: TimePieApp.mainWindow) } }
         // The friends page keeps itself current while it's on screen.
         .task(id: friendsOnScreen) {
             guard friendsOnScreen else { return }
@@ -272,18 +252,9 @@ struct ContentView: View {
                 try? await Task.sleep(for: .seconds(30))
             }
         }
-        .onChange(of: running) { RunningTimer.persist(running) }
-        // Already logged: the Mac went to sleep or shut down.
-        .onReceive(NotificationCenter.default.publisher(for: .timerStoppedForPowerOff)) { _ in running = nil }
-        // A remembered timer whose activity has since gone is dropped, not resumed.
-        .onAppear {
-            if let id = running?.activityID, !store.activities.contains(where: { $0.id == id }) {
-                running = nil
-            }
-        }
         .onReceive(tick) { instant in
             // Only redraw while something is actually running.
-            if running != nil { now = instant }
+            if clock.running != nil { now = instant }
             // Checked every tick rather than on a notification, so midnight, waking
             // from sleep and a changed clock or time zone are all caught the same way.
             let day = WeekMath.startOfDay(instant)
@@ -672,7 +643,7 @@ struct ContentView: View {
                 isDragging: drag?.id == folder.id,
                 isDropTarget: drag?.into == folder.id,
                 runningSeconds: folder.collapsed
-                    ? tasks.first { $0.id == running?.activityID }.map { elapsedSeconds(for: $0.id) }
+                    ? tasks.first { $0.id == clock.running?.activityID }.map { elapsedSeconds(for: $0.id) }
                     : nil,
                 onToggle: {
                     withAnimation(motion(Motion.snappy)) {
@@ -695,7 +666,7 @@ struct ContentView: View {
                 inFolder: (drag?.id == activity.id
                            ? drag.flatMap { dropTarget(of: $0).parent }
                            : folder) != nil,
-                isRunning: running?.activityID == activity.id,
+                isRunning: clock.running?.activityID == activity.id,
                 elapsedSeconds: elapsedSeconds(for: activity.id),
                 takenSlots: Set(activities.map(\.colorSlot)),
                 onAdd: { minutes in
@@ -712,7 +683,7 @@ struct ContentView: View {
                 onRename: { store.rename(activity.id, to: $0) },
                 onDelete: {
                     // Don't leave a timer running against something that's gone.
-                    if running?.activityID == activity.id { running = nil }
+                    if clock.running?.activityID == activity.id { clock.drop() }
                     store.delete(activity.id, fromWeek: viewedWeek)
                 },
                 onDragChanged: { dragRow(activity.id, isFolder: false, at: index, by: $0) },
@@ -820,43 +791,12 @@ struct ContentView: View {
     // MARK: - The timer
 
     private func toggleTimer(for activity: Activity) {
-        if running?.activityID == activity.id {
-            stopTimer()
-        } else {
-            // One timer at a time: starting a new one logs and closes the old.
-            stopTimer()
-            now = Date()
-            running = RunningTimer(activityID: activity.id, startedAt: now)
-        }
-    }
-
-    private func stopTimer() {
-        guard let timer = running else { return }
-        running = nil
-        store.logSession(timer.activityID, from: timer.startedAt, to: Date())
-    }
-
-    /// Logs and stops the remembered timer when the Mac sleeps or shuts down, with the
-    /// window open or not. An open window hears of it and lets its timer go.
-    static func stopTimerForPowerOff(in store: Store) {
-        guard let timer = RunningTimer.restore() else { return }
-        RunningTimer.persist(nil)
-        if store.activities.contains(where: { $0.id == timer.activityID }) {
-            store.logSession(timer.activityID, from: timer.startedAt, to: Date())
-        }
-        NotificationCenter.default.post(name: .timerStoppedForPowerOff, object: nil)
-    }
-
-    /// The running timer as the group sees it.
-    private var sharedTimer: Friends.MyTimer? {
-        guard let timer = running,
-              let activity = store.activities.first(where: { $0.id == timer.activityID }) else { return nil }
-        return Friends.MyTimer(name: activity.name, colorSlot: activity.colorSlot, startedAt: timer.startedAt)
+        now = Date()
+        clock.toggle(activity.id)
     }
 
     private func elapsedSeconds(for id: UUID) -> Int {
-        guard let timer = running, timer.activityID == id else { return 0 }
-        return max(0, Int(now.timeIntervalSince(timer.startedAt)))
+        clock.elapsedSeconds(for: id, at: now)
     }
 
     // MARK: - Derived data

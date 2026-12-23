@@ -5,24 +5,19 @@ import AppKit
 /// because the timer keeps running with the window closed. A setting can turn this off.
 @MainActor
 final class PowerWatch {
-    private let store: Store
+    private let clock: RunningClock
     private var observers: [NSObjectProtocol] = []
 
-    init(store: Store) {
-        self.store = store
+    init(clock: RunningClock) {
+        self.clock = clock
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.willPowerOffNotification] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self, Settings.stopsTimerOnSleep else { return }
-                    ContentView.stopTimerForPowerOff(in: self.store)
+                    self.clock.stop()
                 }
             })
         }
     }
-}
-
-extension Notification.Name {
-    /// The running timer was logged and stopped because the Mac went to sleep or shut down.
-    static let timerStoppedForPowerOff = Notification.Name("TimePieTimerStoppedForPowerOff")
 }

@@ -3,21 +3,32 @@ import SwiftUI
 @main
 struct TimePieApp: App {
     @State private var store: Store
-    @State private var friends = Friends()
+    @State private var friends: Friends
+    @State private var clock: RunningClock
     @State private var updates = Updates()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     private let power: PowerWatch
+    private let edgeDot: EdgeDot
+
+    static let mainWindow = "main"
 
     init() {
         let store = Store()
         _store = State(initialValue: store)
-        power = PowerWatch(store: store)
+        let friends = Friends()
+        _friends = State(initialValue: friends)
+        let clock = RunningClock(store: store)
+        _clock = State(initialValue: clock)
+        power = PowerWatch(clock: clock)
+        edgeDot = EdgeDot(store: store, clock: clock, friends: friends)
     }
 
     var body: some Scene {
-        WindowGroup("TimePie") {
+        WindowGroup("TimePie", id: Self.mainWindow) {
             ContentView()
                 .environment(store)
                 .environment(friends)
+                .environment(clock)
                 .environment(updates)
                 .task { await updates.watch() }
                 .background(FullScreenBlocker())

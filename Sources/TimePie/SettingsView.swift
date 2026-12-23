@@ -22,6 +22,7 @@ struct SettingsView: View {
     let week: Date
     @AppStorage(Settings.showDayAverage) private var showDayAverage = false
     @AppStorage(Settings.stopTimerOnSleep) private var stopTimerOnSleep = true
+    @AppStorage(EdgeStyle.storageKey) private var edgeStyle: EdgeStyle = .off
     @AppStorage(Settings.wideBottom) private var wideBottom = "yearMap"
     @Environment(Store.self) private var store
     @Environment(Friends.self) private var friends
@@ -78,6 +79,17 @@ struct SettingsView: View {
                     Toggle("Stop the timer when the Mac sleeps", isOn: $stopTimerOnSleep)
                         .toggleStyle(.switch)
                         .labelsHidden()
+                }
+                .padding(12)
+                Divider().padding(.leading, 12)
+                HStack {
+                    Text("Dot at the screen edge")
+                    Spacer()
+                    Picker("Dot at the screen edge", selection: $edgeStyle) {
+                        ForEach(EdgeStyle.allCases) { Text($0.name).tag($0) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
                 }
                 .padding(12)
             }
