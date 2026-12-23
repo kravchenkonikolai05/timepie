@@ -22,6 +22,12 @@ final class Store {
     private var undoStack: [Payload] = []
     private let undoLimit = 50
 
+    /// What this app and the file last agreed on, and the file as it was then. Chronopolis
+    /// writes the same file, so every save first takes in what it changed.
+    @ObservationIgnored private var agreed = Payload(activities: [], entries: [], folders: [])
+    @ObservationIgnored private var seen: Stamp?
+    @ObservationIgnored private var watcher: DispatchSourceFileSystemObject?
+
     var canUndo: Bool { !undoStack.isEmpty }
 
     // MARK: - Lifecycle
@@ -29,6 +35,7 @@ final class Store {
     init(fileURL: URL? = nil) {
         self.fileURL = fileURL ?? Store.defaultFileURL()
         load()
+        watch()
     }
 
     static func defaultFileURL() -> URL {
@@ -60,12 +67,13 @@ final class Store {
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: fileURL),
-              let payload = try? Store.decoder().decode(Payload.self, from: data)
-        else { return }
+        let stamp = Stamp(fileURL)
+        guard let payload = read() else { return }
+        seen = stamp
         activities = payload.activities
         entries = payload.entries
         folders = payload.folders
+        agreed = payload
 
         // One-time cleanup. "Delete" used to mean "archive", which hid the activity from
         // the rows while its time still counted toward the header total and the history
@@ -84,9 +92,73 @@ final class Store {
     }
 
     private func save() {
-        revision += 1
-        guard let data = try? Store.encoder().encode(payload) else { return }
-        try? data.write(to: fileURL, options: .atomic)
+        locked {
+            takeIn()
+            agreed = payload
+            revision += 1
+            guard let data = try? Store.encoder().encode(payload) else { return }
+            try? data.write(to: fileURL, options: .atomic)
+            seen = Stamp(fileURL)
+        }
+    }
+
+    // MARK: - Sharing the file
+
+    /// Tells one version of the file from the next. An atomic write makes a new file.
+    private struct Stamp: Equatable {
+        let number: UInt64, seconds: Int, nanoseconds: Int
+        init?(_ url: URL) {
+            var s = stat()
+            guard stat(url.path, &s) == 0 else { return nil }
+            (number, seconds, nanoseconds) = (s.st_ino, s.st_mtimespec.tv_sec, s.st_mtimespec.tv_nsec)
+        }
+    }
+
+    private func read() -> Payload? {
+        guard let data = try? Data(contentsOf: fileURL) else { return nil }
+        return try? Store.decoder().decode(Payload.self, from: data)
+    }
+
+    /// One app at a time between reading and writing.
+    private func locked(_ block: () -> Void) {
+        let fd = open(fileURL.deletingPathExtension().appendingPathExtension("lock").path, O_CREAT | O_RDWR, 0o644)
+        if fd >= 0 { flock(fd, LOCK_EX) }
+        block()
+        if fd >= 0 { close(fd) }
+    }
+
+    /// Follows the folder and not the file, which every write replaces.
+    private func watch() {
+        let fd = open(fileURL.deletingLastPathComponent().path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+        source.setEventHandler { [weak self] in self?.refresh() }
+        source.setCancelHandler { close(fd) }
+        source.resume()
+        watcher = source
+    }
+
+    /// Shows what the other app wrote.
+    func refresh() {
+        guard let now = Stamp(fileURL), now != seen else { return }
+        locked {
+            guard takeIn() else { return }
+            agreed = payload
+            revision += 1
+        }
+    }
+
+    /// Brings the other app's changes into the state here. Undo steps get them too, so
+    /// ⌘Z takes back only what was done in this app.
+    @discardableResult
+    private func takeIn() -> Bool {
+        let stamp = Stamp(fileURL)
+        guard stamp != nil, stamp != seen, let theirs = read() else { return false }
+        undoStack = undoStack.map { $0.merged(with: theirs, since: agreed) }
+        let both = payload.merged(with: theirs, since: agreed)
+        (activities, entries, folders) = (both.activities, both.entries, both.folders)
+        seen = stamp
+        return true
     }
 
     /// Snapshot, mutate, persist — the single path every edit takes.
@@ -439,5 +511,31 @@ final class Store {
                 folders[i].sortIndex = n
             }
         }
+    }
+}
+
+extension Payload {
+    /// This state and another one that both come from `base`. What only one side changed
+    /// is kept; where both changed the same thing, this side wins.
+    func merged(with theirs: Payload, since base: Payload) -> Payload {
+        var out = theirs
+        out.activities = Payload.merge(activities, theirs.activities, base.activities)
+        out.folders = Payload.merge(folders, theirs.folders, base.folders)
+        // Time never outlives its activity.
+        let kept = Set(out.activities.map(\.id))
+        let gone = Set((activities + theirs.activities + base.activities).map(\.id)).subtracting(kept)
+        out.entries = Payload.merge(entries, theirs.entries, base.entries).filter { !gone.contains($0.activityID) }
+        return out
+    }
+
+    private static func merge<T: Identifiable & Equatable>(_ mine: [T], _ theirs: [T], _ base: [T]) -> [T] {
+        let was = Dictionary(base.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let my = Dictionary(mine.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let there = Set(theirs.map(\.id))
+        return theirs.compactMap { t in
+            guard let old = was[t.id] else { return my[t.id] ?? t }
+            guard let m = my[t.id] else { return nil }
+            return m == old ? t : m
+        } + mine.filter { was[$0.id] == nil && !there.contains($0.id) }
     }
 }
